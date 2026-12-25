@@ -90,8 +90,7 @@ td::Result<SessionPtr> MultiClient::get_session(const RequestParameters& options
   TRY_RESULT(selected_session, request_future.get());
   if (existing_session) {
     // Commit on the caller only after successful completion, preserving session identity and timing.
-    auto active_workers = selected_session->active_workers();
-    existing_session->set_active_workers(std::move(active_workers));
+    existing_session->adopt_workers(std::move(*selected_session));
     return existing_session;
   }
   return selected_session;
@@ -118,6 +117,7 @@ template <typename T, template <typename> typename P>
 td::Result<typename T::ReturnType> MultiClient::send_request_function(RequestFunction<T> req) const {
   using ReturnType = typename T::ReturnType;
 
+  PendingSelection selection(req);
   P<td::Result<ReturnType>> request_promise;
   auto request_future = request_promise.get_future();
 
@@ -128,7 +128,9 @@ td::Result<typename T::ReturnType> MultiClient::send_request_function(RequestFun
     td::actor::send_closure(client_.get(), &MultiClientActor::send_request_function<T>, std::move(req), std::move(p));
   });
 
-  return request_future.get();
+  auto result = request_future.get();
+  selection.commit();
+  return result;
 }
 
 

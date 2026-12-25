@@ -33,14 +33,9 @@ td::Result<std::unique_ptr<tonlib_api::query_fees>> TonlibWorker::queryEstimateF
   bool ignore_chksig,
   multiclient::SessionPtr session
 ) const {
-  if (session == nullptr) {
-    auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = std::nullopt};
-    TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, nullptr), "failed to get session: ");
-  } else if (!session->is_valid()) {
-    auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = std::nullopt};
-    TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, std::move(session)), "failed to get session: ");
+  if (!session) {
+    session = std::make_shared<multiclient::Session>();
   }
-
 
   auto request = multiclient::RequestFunction<tonlib_api::raw_createQuery>{
     .parameters = {.mode = multiclient::RequestMode::Single, .archival = std::nullopt},

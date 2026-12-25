@@ -10,6 +10,9 @@ td::Result<TokenDataResultPtr> TonlibWorker::getTokenData(
   std::optional<bool> archival,
   multiclient::SessionPtr session
 ) const {
+  if (!session) {
+    session = std::make_shared<multiclient::Session>();
+  }
   TRY_RESULT(smc_info, loadContract(address, seqno, archival, session));
   auto r_jetton_master = checkJettonMaster(smc_info->id_, address, skip_verification, seqno, archival, session);
   auto r_jetton_wallet = checkJettonWallet(smc_info->id_, address, skip_verification, seqno, archival, session);
@@ -163,9 +166,6 @@ td::Result<std::unique_ptr<TokenDataResult>> TonlibWorker::checkJettonWallet(
     return std::move(data);
   }
 
-  // verification
-  TRY_RESULT(parent_smc_info, loadContract(data->jetton_master_address_, seqno, archival, session));
-
   // construct owner_address cell
   TRY_RESULT(owner_address_std, block::StdAddress::parse(data->owner_address_));
 
@@ -178,45 +178,46 @@ td::Result<std::unique_ptr<TokenDataResult>> TonlibWorker::checkJettonWallet(
   block::gen::t_MsgAddressInt.pack_addr_std(cb, anycast_cs, owner_address_std.workchain, owner_address_std.addr);
   TRY_RESULT(owner_address_cell, vm::std_boc_serialize(cb.finalize()));
 
-  // call get_wallet_address on master
-  auto request_2 = multiclient::RequestFunction<tonlib_api::smc_runGetMethod>{
-    .parameters = {.mode = multiclient::RequestMode::Single, .archival = archival},
-    .request_creator =
-      [id_ = parent_smc_info->id_, owner_address_cell_ = owner_address_cell.as_slice().str()] {
-        std::vector<tonlib_api::object_ptr<tonlib_api::tvm_StackEntry>> stack;
-        auto tonlib_slice = tonlib_api::make_object<tonlib_api::tvm_slice>(owner_address_cell_);
-        stack.emplace_back(tonlib_api::make_object<tonlib_api::tvm_stackEntrySlice>(std::move(tonlib_slice)));
-        return tonlib_api::make_object<tonlib_api::smc_runGetMethod>(
-          id_, tonlib_api::make_object<tonlib_api::smc_methodIdName>("get_wallet_address"), std::move(stack)
-        );
-      },
-    .session = session
+  auto verify = [&](std::int64_t parent_id, const multiclient::SessionPtr& parent_session) -> td::Status {
+    auto request_2 = multiclient::RequestFunction<tonlib_api::smc_runGetMethod>{
+      .parameters = {.mode = multiclient::RequestMode::Single, .archival = archival},
+      .request_creator =
+        [parent_id, owner_address_cell_ = owner_address_cell.as_slice().str()] {
+          std::vector<tonlib_api::object_ptr<tonlib_api::tvm_StackEntry>> stack;
+          auto tonlib_slice = tonlib_api::make_object<tonlib_api::tvm_slice>(owner_address_cell_);
+          stack.emplace_back(tonlib_api::make_object<tonlib_api::tvm_stackEntrySlice>(std::move(tonlib_slice)));
+          return tonlib_api::make_object<tonlib_api::smc_runGetMethod>(
+            parent_id, tonlib_api::make_object<tonlib_api::smc_methodIdName>("get_wallet_address"), std::move(stack)
+          );
+        },
+      .session = parent_session
+    };
+    TRY_RESULT(result_2, send_request_function(std::move(request_2)));
+    if (result_2->exit_code_ != 0) {
+      LOG(ERROR) << "Exit code " << result_2->exit_code_ << " != 0";
+      return td::Status::Error(409, "Verification exit code " + std::to_string(result_2->exit_code_) + " != 0");
+    }
+    if (result_2->stack_.empty()) {
+      return td::Status::Error(500, "get_wallet_address returned an empty stack");
+    }
+    TRY_RESULT(wallet_address_from_master, utils::address_from_tvm_stack_entry(result_2->stack_[0]));
+
+    // check addresses
+    TRY_RESULT(address_std, block::StdAddress::parse(address));
+    TRY_RESULT(address_from_master_std, block::StdAddress::parse(wallet_address_from_master));
+
+    LOG(DEBUG) << "address: " << address_std << " expected: " << address_from_master_std;
+    address_std.bounceable = true;
+    address_from_master_std.bounceable = true;
+    address_std.testnet = false;
+    address_from_master_std.testnet = false;
+    if (address_from_master_std != address_std) {
+      return td::Status::Error(409, "Verification on master failed");
+    }
+    data->is_validated_ = true;
+    return td::Status::OK();
   };
-  TRY_RESULT(result_2, send_request_function(std::move(request_2)));
-  if (result_2->exit_code_ != 0) {
-    LOG(ERROR) << "Exit code " << result_2->exit_code_ << " != 0";
-    return td::Status::Error(409, "Verification exit code " + std::to_string(result_2->exit_code_) + " != 0");
-  }
-  if (result_2->stack_.empty()) {
-    return td::Status::Error(500, "get_wallet_address returned an empty stack");
-  }
-  TRY_RESULT(wallet_address_from_master, utils::address_from_tvm_stack_entry(result_2->stack_[0]));
-
-  // check addresses
-  TRY_RESULT(address_std, block::StdAddress::parse(address));
-  TRY_RESULT(address_from_master_std, block::StdAddress::parse(wallet_address_from_master));
-
-  LOG(DEBUG) << "address: " << address_std << " expected: " << address_from_master_std;
-  address_std.bounceable = true;
-  address_from_master_std.bounceable = true;
-  address_std.testnet = false;
-  address_from_master_std.testnet = false;
-  if (address_from_master_std != address_std) {
-    return td::Status::Error(409, "Verification on master failed");
-  }
-  data->is_validated_ = true;
-
-  TRY_STATUS(forgetContract(parent_smc_info->id_, archival, session));
+  TRY_STATUS(verifyWithParent(data->jetton_master_address_, seqno, archival, session, verify));
   return std::move(data);
 }
 td::Result<std::unique_ptr<TokenDataResult>> TonlibWorker::checkNFTCollection(
@@ -323,75 +324,76 @@ td::Result<std::unique_ptr<TokenDataResult>> TonlibWorker::checkNFTItem(
     data->is_validated_ = true;
     return std::move(data);
   }
-  TRY_RESULT(parent_smc_info, loadContract(data->collection_address_, seqno, archival, session));
 
-  // verify with master
-  auto request_2 = multiclient::RequestFunction<tonlib_api::smc_runGetMethod>{
-    .parameters = {.mode = multiclient::RequestMode::Single, .archival = archival},
-    .request_creator =
-      [id_ = parent_smc_info->id_, index_ = data->index_] {
-        std::vector<tonlib_api::object_ptr<tonlib_api::tvm_StackEntry>> stack;
-        auto tonlib_slice = tonlib_api::make_object<tonlib_api::tvm_numberDecimal>(index_);
-        auto entry = tonlib_api::make_object<tonlib_api::tvm_stackEntryNumber>(std::move(tonlib_slice));
-        stack.push_back(std::move(entry));
-        return tonlib_api::make_object<tonlib_api::smc_runGetMethod>(
-          id_, tonlib_api::make_object<tonlib_api::smc_methodIdName>("get_nft_address_by_index"), std::move(stack)
-        );
-      },
-    .session = session
+  auto verify = [&](std::int64_t parent_id, const multiclient::SessionPtr& parent_session) -> td::Status {
+    auto request_2 = multiclient::RequestFunction<tonlib_api::smc_runGetMethod>{
+      .parameters = {.mode = multiclient::RequestMode::Single, .archival = archival},
+      .request_creator =
+        [parent_id, index_ = data->index_] {
+          std::vector<tonlib_api::object_ptr<tonlib_api::tvm_StackEntry>> stack;
+          auto tonlib_slice = tonlib_api::make_object<tonlib_api::tvm_numberDecimal>(index_);
+          auto entry = tonlib_api::make_object<tonlib_api::tvm_stackEntryNumber>(std::move(tonlib_slice));
+          stack.push_back(std::move(entry));
+          return tonlib_api::make_object<tonlib_api::smc_runGetMethod>(
+            parent_id,
+            tonlib_api::make_object<tonlib_api::smc_methodIdName>("get_nft_address_by_index"),
+            std::move(stack)
+          );
+        },
+      .session = parent_session
+    };
+    TRY_RESULT(result_2, send_request_function(std::move(request_2)));
+    if (result_2->exit_code_ != 0) {
+      return td::Status::Error(409, "Verification exit code " + std::to_string(result_2->exit_code_) + " != 0");
+    }
+    if (result_2->stack_.empty()) {
+      return td::Status::Error(500, "get_nft_address_by_index returned an empty stack");
+    }
+    TRY_RESULT(address_from_collection, utils::address_from_tvm_stack_entry(result_2->stack_[0]));
+
+    TRY_RESULT(address_std, block::StdAddress::parse(address));
+    TRY_RESULT(address_from_collection_std, block::StdAddress::parse(address_from_collection));
+    if (address_from_collection_std != address_std) {
+      return td::Status::Error(409, "Verification on collection failed");
+    }
+    data->is_validated_ = true;
+
+    auto request_3 = multiclient::RequestFunction<tonlib_api::smc_runGetMethod>{
+      .parameters = {.mode = multiclient::RequestMode::Single, .archival = archival},
+      .request_creator =
+        [parent_id, index_ = data->index_, ind_content = std::move(ind_content_cell_data)] {
+          std::vector<tonlib_api::object_ptr<tonlib_api::tvm_StackEntry>> stack;
+          auto tonlib_slice = tonlib_api::make_object<tonlib_api::tvm_numberDecimal>(index_);
+          auto entry = tonlib_api::make_object<tonlib_api::tvm_stackEntryNumber>(std::move(tonlib_slice));
+          stack.push_back(std::move(entry));
+
+          auto tonlib_slice_2 = tonlib_api::make_object<tonlib_api::tvm_cell>(std::move(ind_content));
+          auto entry_2 = tonlib_api::make_object<tonlib_api::tvm_stackEntryCell>(std::move(tonlib_slice_2));
+          stack.push_back(std::move(entry_2));
+          return tonlib_api::make_object<tonlib_api::smc_runGetMethod>(
+            parent_id, tonlib_api::make_object<tonlib_api::smc_methodIdName>("get_nft_content"), std::move(stack)
+          );
+        },
+      .session = parent_session
+    };
+    TRY_RESULT(result_3, send_request_function(std::move(request_3)));
+    if (result_3->exit_code_ != 0) {
+      LOG(DEBUG) << "Exit code " << result_3->exit_code_ << " != 0";
+      return td::Status::Error(500, "Exit code " + std::to_string(result_3->exit_code_) + " != 0");
+    }
+    if (result_3->stack_.size() < 1) {
+      return td::Status::Error(500, "Stack size " + std::to_string(result_3->stack_.size()) + " < 1");
+    }
+    TRY_RESULT(content_cell_data, utils::cell_bytes_from_tvm_stack_entry(result_3->stack_[0]));
+    TRY_RESULT(content_cell, vm::std_boc_deserialize(content_cell_data, true, true));
+    TRY_RESULT_PREFIX(
+      content, utils::parse_token_data(std::move(content_cell)), "Failed to parse nft content from the cell: "
+    );
+    data->content_onchain_ = std::get<0>(content);
+    data->content_ = std::move(std::get<1>(content));
+    return td::Status::OK();
   };
-  TRY_RESULT(result_2, send_request_function(std::move(request_2)));
-  if (result_2->exit_code_ != 0) {
-    return td::Status::Error(409, "Verification exit code " + std::to_string(result_2->exit_code_) + " != 0");
-  }
-  if (result_2->stack_.empty()) {
-    return td::Status::Error(500, "get_nft_address_by_index returned an empty stack");
-  }
-  TRY_RESULT(address_from_collection, utils::address_from_tvm_stack_entry(result_2->stack_[0]));
-
-  // check addresses
-  TRY_RESULT(address_std, block::StdAddress::parse(address));
-  TRY_RESULT(address_from_collection_std, block::StdAddress::parse(address_from_collection));
-  if (address_from_collection_std != address_std) {
-    return td::Status::Error(409, "Verification on collection failed");
-  }
-  data->is_validated_ = true;
-
-  // content_
-  auto request_3 = multiclient::RequestFunction<tonlib_api::smc_runGetMethod>{
-    .parameters = {.mode = multiclient::RequestMode::Single, .archival = archival},
-    .request_creator =
-      [id_ = parent_smc_info->id_, index_ = data->index_, ind_content = std::move(ind_content_cell_data)] {
-        std::vector<tonlib_api::object_ptr<tonlib_api::tvm_StackEntry>> stack;
-        auto tonlib_slice = tonlib_api::make_object<tonlib_api::tvm_numberDecimal>(index_);
-        auto entry = tonlib_api::make_object<tonlib_api::tvm_stackEntryNumber>(std::move(tonlib_slice));
-        stack.push_back(std::move(entry));
-
-        auto tonlib_slice_2 = tonlib_api::make_object<tonlib_api::tvm_cell>(std::move(ind_content));
-        auto entry_2 = tonlib_api::make_object<tonlib_api::tvm_stackEntryCell>(std::move(tonlib_slice_2));
-        stack.push_back(std::move(entry_2));
-        return tonlib_api::make_object<tonlib_api::smc_runGetMethod>(
-          id_, tonlib_api::make_object<tonlib_api::smc_methodIdName>("get_nft_content"), std::move(stack)
-        );
-      },
-    .session = session
-  };
-  TRY_RESULT(result_3, send_request_function(std::move(request_3)));
-  if (result_3->exit_code_ != 0) {
-    LOG(DEBUG) << "Exit code " << result_3->exit_code_ << " != 0";
-    return td::Status::Error(500, "Exit code " + std::to_string(result_3->exit_code_) + " != 0");
-  }
-  if (result_3->stack_.size() < 1) {
-    return td::Status::Error(500, "Stack size " + std::to_string(result_3->stack_.size()) + " < 1");
-  }
-  TRY_RESULT(content_cell_data, utils::cell_bytes_from_tvm_stack_entry(result_3->stack_[0]));
-  TRY_RESULT(content_cell, vm::std_boc_deserialize(content_cell_data, true, true));
-  TRY_RESULT_PREFIX(
-    content, utils::parse_token_data(std::move(content_cell)), "Failed to parse nft content from the cell: "
-  );
-
-  data->content_onchain_ = std::get<0>(content);
-  data->content_ = std::move(std::get<1>(content));
+  TRY_STATUS(verifyWithParent(data->collection_address_, seqno, archival, session, verify));
 
   // dns resolve
   auto request_dns = multiclient::RequestFunction<tonlib_api::smc_runGetMethod>{
@@ -473,7 +475,6 @@ td::Result<std::unique_ptr<TokenDataResult>> TonlibWorker::checkNFTItem(
       }
     }
   }
-  TRY_STATUS(forgetContract(parent_smc_info->id_, archival, session));
   return std::move(data);
 }
 }  // namespace ton_http::core

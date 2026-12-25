@@ -2,28 +2,29 @@
 #include "utils/common.hpp"
 
 namespace ton_http::core {
+td::Result<tonlib_api::raw_getAccountState::ReturnType> TonlibWorker::getCurrentAddressInformation(
+  const std::string& address, std::optional<bool> archival, multiclient::SessionPtr session
+) const {
+  auto request = multiclient::RequestFunction<tonlib_api::raw_getAccountState>{
+    .parameters = {.mode = multiclient::RequestMode::Single, .archival = archival},
+    .request_creator =
+      [address_ = address] {
+        return tonlib_api::make_object<tonlib_api::raw_getAccountState>(
+          tonlib_api::make_object<tonlib_api::accountAddress>(address_)
+        );
+      },
+    .session = session
+  };
+  return send_request_function(std::move(request), !archival.has_value());
+}
+
 td::Result<tonlib_api::raw_getAccountState::ReturnType> TonlibWorker::getAddressInformation(
   const std::string& address, std::optional<std::int32_t> seqno, multiclient::SessionPtr session
 ) const {
-  tonlib_api::object_ptr<tonlib_api::ton_blockIdExt> with_block;
-  if (seqno.has_value()) {
-    TRY_RESULT_ASSIGN(
-      with_block, lookupBlock(ton::masterchainId, ton::shardIdAll, seqno.value(), std::nullopt, std::nullopt, session)
-    );
+  if (!seqno) {
+    return getCurrentAddressInformation(address, std::nullopt, std::move(session));
   }
-  if (!with_block) {
-    auto request = multiclient::RequestFunction<tonlib_api::raw_getAccountState>{
-      .parameters = {.mode = multiclient::RequestMode::Single},
-      .request_creator =
-        [address_ = address] {
-          return tonlib_api::make_object<tonlib_api::raw_getAccountState>(
-            tonlib_api::make_object<tonlib_api::accountAddress>(address_)
-          );
-        },
-      .session = session
-    };
-    return send_request_function(std::move(request), true);
-  }
+  TRY_RESULT(with_block, lookupBlock(ton::masterchainId, ton::shardIdAll, seqno, std::nullopt, std::nullopt, session));
   auto request = multiclient::RequestFunction<tonlib_api::withBlock>{
     .parameters = {.mode = multiclient::RequestMode::Single},
     .request_creator =

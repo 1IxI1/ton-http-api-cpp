@@ -1,4 +1,11 @@
 #pragma once
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <ctime>
+#include <memory>
+#include <sstream>
+#include <utility>
 #include <vector>
 
 namespace multiclient {
@@ -25,6 +32,9 @@ public:
   }
   void set_active_workers(std::vector<size_t>&& active_workers) {
     active_workers_ = std::move(active_workers);
+  }
+  void adopt_workers(Session&& selected) {
+    active_workers_ = std::move(selected.active_workers_);
   }
   double elapsed() const {
     auto now =

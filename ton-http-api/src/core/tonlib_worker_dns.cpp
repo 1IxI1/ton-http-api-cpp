@@ -12,6 +12,9 @@ td::Result<tonlib_api::dns_resolve::ReturnType> TonlibWorker::dnsResolve(
   multiclient::SessionPtr session
 ) const {
   TRY_RESULT(prepared, dns::prepare_domain(domain, resolver_address.has_value()));
+  if (!session) {
+    session = std::make_shared<multiclient::Session>();
+  }
   tonlib_api::object_ptr<tonlib_api::ton_blockIdExt> block;
   if (seqno) {
     TRY_RESULT_ASSIGN(block, lookupBlock(ton::masterchainId, ton::shardIdAll, seqno, {}, {}, session));

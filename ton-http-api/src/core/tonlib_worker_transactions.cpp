@@ -161,19 +161,15 @@ td::Result<tonlib_api::blocks_getTransactions::ReturnType> TonlibWorker::getBloc
   std::optional<bool> archival,
   multiclient::SessionPtr session
 ) const {
-  if (session == nullptr) {
-    auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = archival};
-    TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, nullptr), "failed to get session: ");
-  } else if (!session->is_valid()) {
-    auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = archival};
-    TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, std::move(session)), "failed to get session: ");
+  if (!session) {
+    session = std::make_shared<multiclient::Session>();
   }
 
   tonlib_api::object_ptr<tonlib_api::ton_blockIdExt> blk_id = nullptr;
   if (!root_hash.empty() && !file_hash.empty()) {
     blk_id = tonlib_api::make_object<tonlib_api::ton_blockIdExt>(workchain, shard, seqno, root_hash, file_hash);
   } else {
-    TRY_RESULT_ASSIGN(blk_id, lookupBlock(workchain, shard, seqno, std::nullopt, std::nullopt, session));
+    TRY_RESULT_ASSIGN(blk_id, lookupBlock_impl(workchain, shard, seqno, {}, {}, archival, session));
   }
 
   tonlib_api::object_ptr<tonlib_api::blocks_accountTransactionId> after;
@@ -240,19 +236,15 @@ td::Result<tonlib_api::blocks_getTransactionsExt::ReturnType> TonlibWorker::getB
   std::optional<bool> archival,
   multiclient::SessionPtr session
 ) const {
-  if (session == nullptr) {
-    auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = archival};
-    TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, nullptr), "failed to get session: ");
-  } else if (!session->is_valid()) {
-    auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = archival};
-    TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, std::move(session)), "failed to get session: ");
+  if (!session) {
+    session = std::make_shared<multiclient::Session>();
   }
 
   tonlib_api::object_ptr<tonlib_api::ton_blockIdExt> blk_id = nullptr;
   if (!root_hash.empty() && !file_hash.empty()) {
     blk_id = tonlib_api::make_object<tonlib_api::ton_blockIdExt>(workchain, shard, seqno, root_hash, file_hash);
   } else {
-    TRY_RESULT_ASSIGN(blk_id, lookupBlock(workchain, shard, seqno, std::nullopt, std::nullopt, session));
+    TRY_RESULT_ASSIGN(blk_id, lookupBlock_impl(workchain, shard, seqno, {}, {}, archival, session));
   }
 
   tonlib_api::object_ptr<tonlib_api::blocks_accountTransactionId> after;
@@ -321,16 +313,12 @@ td::Result<tonlib_api::raw_getTransactionsV2::ReturnType> TonlibWorker::getTrans
   if (chunk_size == 0) {
     return td::Status::Error("getTransactions chunk size must be positive");
   }
-  if (session == nullptr) {
-    auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = archival};
-    TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, nullptr), "failed to get session: ");
-  } else if (!session->is_valid()) {
-    auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = archival};
-    TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, std::move(session)), "failed to get session: ");
+  if (!session) {
+    session = std::make_shared<multiclient::Session>();
   }
 
   if (!(from_transaction_lt.has_value() && !from_transaction_hash.empty())) {
-    TRY_RESULT(account_state, getAddressInformation(account_address, std::nullopt, session));
+    TRY_RESULT(account_state, getCurrentAddressInformation(account_address, archival, session));
     from_transaction_lt = account_state->last_transaction_id_->lt_;
     from_transaction_hash = account_state->last_transaction_id_->hash_;
   }
@@ -395,12 +383,8 @@ td::Result<tonlib_api::raw_getTransactionsV2::ReturnType> TonlibWorker::getTrans
 td::Result<tonlib_api::raw_getTransactionsV2::ReturnType> TonlibWorker::tryLocateTransactionByIncomingMessage(
   const std::string& source, const std::string& destination, std::int64_t created_lt, multiclient::SessionPtr session
 ) const {
-  if (session == nullptr) {
-    auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = std::nullopt};
-    TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, nullptr), "failed to get session: ");
-  } else if (!session->is_valid()) {
-    auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = std::nullopt};
-    TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, std::move(session)), "failed to get session: ");
+  if (!session) {
+    session = std::make_shared<multiclient::Session>();
   }
 
   TRY_RESULT_PREFIX(src, block::StdAddress::parse(source), "failed to parse source: ");
@@ -490,12 +474,8 @@ td::Result<tonlib_api::raw_getTransactionsV2::ReturnType> TonlibWorker::tryLocat
 td::Result<tonlib_api::raw_getTransactionsV2::ReturnType> TonlibWorker::tryLocateTransactionByOutgoingMessage(
   const std::string& source, const std::string& destination, std::int64_t created_lt, multiclient::SessionPtr session
 ) const {
-  if (session == nullptr) {
-    auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = std::nullopt};
-    TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, nullptr), "failed to get session: ");
-  } else if (!session->is_valid()) {
-    auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = std::nullopt};
-    TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, std::move(session)), "failed to get session: ");
+  if (!session) {
+    session = std::make_shared<multiclient::Session>();
   }
 
   TRY_RESULT_PREFIX(src, block::StdAddress::parse(source), "failed to parse source: ");

@@ -20,6 +20,8 @@ struct RequestParameters {
   std::optional<std::vector<size_t>> lite_server_indexes = std::nullopt;
   std::optional<size_t> clients_number = std::nullopt;
   std::optional<bool> archival = std::nullopt;
+  // Prefer a different worker on a Single retry, unless this is the only candidate.
+  std::optional<size_t> avoid_worker = std::nullopt;
 
   bool are_valid() const {
     if (mode == RequestMode::Single) {
@@ -80,6 +82,31 @@ struct RequestFunction {
   RequestParameters parameters;
   CreateTonlibRequestFunc request_creator;
   SessionPtr session = nullptr;
+};
+
+// A cancelled wait must not let a late actor write into the caller's session.
+// Bound requests only read their worker and need no private copy.
+class PendingSelection {
+public:
+  template <typename T>
+  explicit PendingSelection(RequestFunction<T>& request) {
+    if (request.session && (!request.session->is_valid() || request.parameters.avoid_worker)) {
+      caller_ = std::move(request.session);
+      selected_ = std::make_shared<Session>();
+      request.session = selected_;
+    }
+  }
+
+  void commit() {
+    if (selected_ && selected_->is_valid()) {
+      // Keep the worker even on a node error: a retry needs its identity.
+      caller_->adopt_workers(std::move(*selected_));
+    }
+  }
+
+private:
+  SessionPtr caller_;
+  SessionPtr selected_;
 };
 
 struct RequestCallback {

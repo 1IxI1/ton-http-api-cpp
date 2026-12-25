@@ -4,6 +4,7 @@ project(tonlib_multiclient_lib CXX)
 set(TONLIB_MULTICLIENT_LIB_SOURCE
         multi_client.cpp
         multi_client_actor.cpp
+        worker_pool.cpp
         client_wrapper.cpp
 )
 

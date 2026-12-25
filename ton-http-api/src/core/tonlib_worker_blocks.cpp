@@ -45,6 +45,17 @@ td::Result<tonlib_api::blocks_lookupBlock::ReturnType> TonlibWorker::lookupBlock
   const std::optional<std::int32_t>& unixtime,
   multiclient::SessionPtr session
 ) const {
+  return lookupBlock_impl(workchain, shard, seqno, lt, unixtime, std::nullopt, std::move(session));
+}
+td::Result<tonlib_api::blocks_lookupBlock::ReturnType> TonlibWorker::lookupBlock_impl(
+  std::int32_t workchain,
+  std::int64_t shard,
+  std::optional<std::int32_t> seqno,
+  std::optional<std::int64_t> lt,
+  std::optional<std::int32_t> unixtime,
+  std::optional<bool> archival,
+  multiclient::SessionPtr session
+) const {
   int lookupMode = 0;
   if (seqno.has_value()) {
     lookupMode += 1;
@@ -56,9 +67,8 @@ td::Result<tonlib_api::blocks_lookupBlock::ReturnType> TonlibWorker::lookupBlock
     lookupMode += 4;
   }
 
-  // try non-archival
   auto request = multiclient::RequestFunction<tonlib_api::blocks_lookupBlock>{
-    .parameters = {.mode = multiclient::RequestMode::Single},
+    .parameters = {.mode = multiclient::RequestMode::Single, .archival = archival},
     .request_creator =
       [lookupMode, workchain, shard, seqno, lt, unixtime] {
         return tonlib_api::make_object<tonlib_api::blocks_lookupBlock>(
@@ -70,7 +80,7 @@ td::Result<tonlib_api::blocks_lookupBlock::ReturnType> TonlibWorker::lookupBlock
       },
     .session = session
   };
-  return send_request_function(std::move(request), true);
+  return send_request_function(std::move(request), !archival.has_value());
 }
 td::Result<tonlib_api::blocks_getShardBlockProof::ReturnType> TonlibWorker::getShardBlockProof(
   const std::int32_t& workchain,
@@ -187,18 +197,14 @@ td::Result<tonlib_api::blocks_getBlock::ReturnType> TonlibWorker::getBlock(
   std::optional<bool> archival,
   multiclient::SessionPtr session
 ) const {
-  if (session == nullptr) {
-    auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = archival};
-    TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, nullptr), "failed to get session: ");
-  } else if (!session->is_valid()) {
-    auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = archival};
-    TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, std::move(session)), "failed to get session: ");
+  if (!session) {
+    session = std::make_shared<multiclient::Session>();
   }
   tonlib_api::object_ptr<tonlib_api::ton_blockIdExt> blk_id = nullptr;
   if (!root_hash.empty() && !file_hash.empty()) {
     blk_id = tonlib_api::make_object<tonlib_api::ton_blockIdExt>(workchain, shard, seqno, root_hash, file_hash);
   } else {
-    TRY_RESULT_ASSIGN(blk_id, lookupBlock(workchain, shard, seqno, std::nullopt, std::nullopt, session));
+    TRY_RESULT_ASSIGN(blk_id, lookupBlock_impl(workchain, shard, seqno, {}, {}, archival, session));
   }
   auto request = multiclient::RequestFunction<tonlib_api::blocks_getBlock>{
     .parameters = {.mode = multiclient::RequestMode::Single, .archival = archival},

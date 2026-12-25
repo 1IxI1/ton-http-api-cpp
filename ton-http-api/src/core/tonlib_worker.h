@@ -206,8 +206,17 @@ public:
 private:
   multiclient::MultiClient tonlib_;
 
-  [[nodiscard]] td::Result<multiclient::SessionPtr> get_session(
-    const multiclient::RequestParameters& options, multiclient::SessionPtr&& session
+  [[nodiscard]] td::Result<tonlib_api::raw_getAccountState::ReturnType> getCurrentAddressInformation(
+    const std::string& address, std::optional<bool> archival, multiclient::SessionPtr session
+  ) const;
+  [[nodiscard]] td::Result<tonlib_api::blocks_lookupBlock::ReturnType> lookupBlock_impl(
+    std::int32_t workchain,
+    std::int64_t shard,
+    std::optional<std::int32_t> seqno,
+    std::optional<std::int64_t> lt,
+    std::optional<std::int32_t> unixtime,
+    std::optional<bool> archival,
+    multiclient::SessionPtr session
   ) const;
 
   [[nodiscard]] td::Result<tonlib_api::blocks_getTransactions::ReturnType> raw_getBlockTransactions(
@@ -282,43 +291,50 @@ private:
     multiclient::SessionPtr session = nullptr
   ) const;
 
+  template <typename Verify>
+  td::Status verifyWithParent(
+    const std::string& address,
+    std::optional<std::int32_t> seqno,
+    std::optional<bool> archival,
+    const multiclient::SessionPtr& session,
+    Verify&& verify
+  ) const {
+    // Start on the child's client, but let a parent lookup or load retry
+    // independently without moving the child's already issued contract ID.
+    auto parent_session = std::make_shared<multiclient::Session>(*session);
+    TRY_RESULT(parent, loadContract(address, seqno, archival, parent_session));
+    auto status = verify(parent->id_, parent_session);
+    auto forgotten = forgetContract(parent->id_, archival, parent_session);
+    TRY_STATUS(std::move(status));
+    TRY_STATUS(std::move(forgotten));
+    return td::Status::OK();
+  }
+
   template <typename T>
   td::Result<typename T::ReturnType> send_request_function(
     multiclient::RequestFunction<T>&& request, bool retry_archival = false
   ) const {
-    if (!request.session || !request.session->is_valid()) {
-      TRY_RESULT_ASSIGN(request.session, get_session(request.parameters, std::move(request.session)));
+    if (!retry_archival || request.parameters.archival.has_value()) {
+      return tonlib_.send_request_function<T, userver::engine::Promise>(std::move(request));
     }
 
+    if (!request.session) {
+      request.session = std::make_shared<multiclient::Session>();
+    }
     auto result = tonlib_.send_request_function<T, userver::engine::Promise>(request);
-    if (result.is_ok() || !retry_archival) {
-      return std::move(result);
-    }
-    auto error = result.move_as_error();
-    // LOG(ERROR) << "RESULT ERROR: " << error;
-    if (request.parameters.archival.has_value() && request.parameters.archival.value()) {
-      return std::move(error);
+    if (result.is_ok() || !request.session->is_valid()) {
+      return result;
     }
 
-    // retry request with archival
+    // Only independent reads may switch clients. Keep the original error if
+    // there is no archival worker and the previous binding if selection fails.
     request.parameters.archival = true;
-    auto r_new_session = get_session(request.parameters, std::move(request.session));
-    if (r_new_session.is_error()) {
-      return std::move(error);
+    request.parameters.avoid_worker = request.session->active_workers().front();
+    auto retry = tonlib_.send_request_function<T, userver::engine::Promise>(std::move(request));
+    if (retry.is_error() && retry.error().code() == 542) {
+      return result;
     }
-    request.session = r_new_session.move_as_ok();
-    auto result_archival = tonlib_.send_request_function<T, userver::engine::Promise>(request);
-    if (result_archival.is_error()) {
-      auto error_archival = result_archival.move_as_error();
-      // LOG(ERROR) << "RESULT ERROR ARCHIVAL: " << error_archival;
-      // LOG(WARNING)
-      //   << "Failed archival retry of tonlib request: " << error_archival.code() << " " << error_archival.message();
-      if (error_archival.code() == 542) {
-        return std::move(error);
-      }
-      return std::move(error_archival);
-    }
-    return result_archival.move_as_ok();
+    return retry;
   }
 };
 }  // namespace ton_http::core

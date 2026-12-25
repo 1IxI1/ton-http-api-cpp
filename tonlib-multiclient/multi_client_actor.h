@@ -14,6 +14,7 @@
 #include "td/actor/PromiseFuture.h"
 #include "td/actor/common.h"
 #include "td/utils/Time.h"
+#include "worker_pool.h"
 
 namespace multiclient {
 
@@ -50,8 +51,7 @@ public:
   void get_consensus_block(td::Promise<std::int32_t>&& promise);
 
   void get_session(const RequestParameters& params, SessionPtr&& session, td::Promise<SessionPtr>&& promise) {
-    auto r_session = get_session_impl(params, session);
-    promise.set_result(std::move(r_session));
+    promise.set_result(pool_.get_session(params, std::move(session)));
   }
 
 private:
@@ -61,9 +61,7 @@ private:
     bool is_archival = false;
     int32_t last_mc_seqno = -1;
 
-    bool is_waiting_for_update = false;
-    size_t check_retry_count = 0;
-    std::optional<td::Timestamp> check_retry_after = std::nullopt;
+    AliveCheck alive_check{};
   };
 
   template <typename T>
@@ -96,9 +94,6 @@ private:
     );
   }
 
-  td::Result<SessionPtr> get_session_impl(const RequestParameters& options, SessionPtr session) const;
-  std::vector<size_t> select_workers(const RequestParameters& options) const;
-
   void check_alive();
   void on_alive_checked(
     size_t worker_index, std::optional<int32_t> last_mc_seqno, bool first_archival_check_done = false
@@ -110,6 +105,7 @@ private:
   const MultiClientActorConfig config_;
   std::shared_ptr<ResponseCallback> callback_;
   std::vector<WorkerInfo> workers_;
+  WorkerPool pool_;
   bool first_archival_check_done_ = false;
   td::Timestamp next_archival_check_ = td::Timestamp::now();
   int32_t consensus_block_ = 0;
@@ -122,7 +118,7 @@ void MultiClientActor::send_request(Request<T> request, td::Promise<typename T::
   if (request.session) {
     session = request.session;
   } else {
-    auto r_session = get_session_impl(request.parameters, nullptr);
+    auto r_session = pool_.get_session(request.parameters, nullptr);
     if (r_session.is_error()) {
       promise.set_error(r_session.move_as_error_prefix("failed to get session: "));
       return;
@@ -138,20 +134,22 @@ void MultiClientActor::send_request(Request<T> request, td::Promise<typename T::
 
 template <typename T>
 void MultiClientActor::send_request_function(RequestFunction<T> request, td::Promise<typename T::ReturnType> promise) {
-  SessionPtr session;
-  if (request.session) {
-    session = request.session;
-  } else {
-    auto r_session = get_session_impl(request.parameters, nullptr);
-    if (r_session.is_error()) {
-      promise.set_error(r_session.move_as_error_prefix("failed to get session: "));
-      return;
-    }
-    session = r_session.move_as_ok();
+  auto selected = pool_.session_for_request(request.parameters, std::move(request.session));
+  if (selected.is_error()) {
+    promise.set_error(selected.move_as_error());
+    return;
+  }
+  auto session = selected.move_as_ok();
+  // The caller can take the binding as soon as the first response arrives.
+  if (session->active_workers().size() == 1) {
+    const auto index = session->active_workers().front();
+    send_worker_request_function<T>(index, request.request_creator(), std::move(promise));
+    return;
   }
 
+  const auto indices = session->active_workers();
   auto multi_promise = PromiseSuccessAny<typename T::ReturnType>(std::move(promise));
-  for (auto worker_index : session->active_workers()) {
+  for (auto worker_index : indices) {
     send_worker_request_function<T>(worker_index, request.request_creator(), multi_promise.get_promise());
   }
 }
