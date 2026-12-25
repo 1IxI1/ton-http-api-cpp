@@ -3,7 +3,6 @@
 #include "SerializedResult.h"
 #include "components/TonlibComponent.h"
 #include "middleware/DebugRequestMiddleware.h"
-#include "schemas/v2.hpp"
 #include "userver/components/component_config.hpp"
 #include "userver/components/component_context.hpp"
 #include "userver/logging/component.hpp"
@@ -17,7 +16,7 @@ namespace ton_http::handlers {
 TonlibHandlerBase::TonlibHandlerBase(
   const userver::components::ComponentConfig& config, const userver::components::ComponentContext& context
 ) :
-    HttpHandlerBase(config, context),
+    JsonRpcMethod(config, context),
     tonlib_component_(context.FindComponent<core::TonlibComponent>()),
     logger_(context.FindComponent<userver::components::Logging>().GetLogger(config["logger"].As<std::string>("api-v2"))),
     use_custom_serializer_(config["use_custom_serializer"].As<bool>(false)) {
@@ -29,7 +28,15 @@ multiclient::SessionPtr TonlibHandlerBase::CreateSession(RequestContext& context
   return session;
 }
 
-userver::formats::json::Value TonlibHandlerBase::MakeErrorResponse(
+std::string TonlibHandlerBase::MakeExtra(RequestContext& context, bool cached) {
+  std::span<const std::size_t> workers;
+  if (const auto* session = context.GetDataOptional<multiclient::SessionPtr>(kSession); session && *session) {
+    workers = (*session)->active_workers();
+  }
+  return context.GetData<RequestTiming>(kTiming).Extra(workers, cached);
+}
+
+std::string TonlibHandlerBase::MakeErrorResponse(
   const HttpRequest& request, RequestContext& context, const utils::TonlibException& exc
 ) const {
   auto code = exc.code();
@@ -40,30 +47,21 @@ userver::formats::json::Value TonlibHandlerBase::MakeErrorResponse(
   } else if (code < 0) {
     code = 500;
   }
-  const auto& session = context.GetData<multiclient::SessionPtr>(kSession);
-
-  schemas::v2::TonlibErrorResponse response;
-  response.ok = false;
-  response.error = exc.message();
-  response.code = code;
-  response._extra = session->to_string();
-
+  const auto* rpc = GetRpcCall(context);
   auto& http_response = request.GetHttpResponse();
   http_response.SetContentType(userver::http::content_type::kApplicationJson);
   http_response.SetStatus(static_cast<userver::server::http::HttpStatus>(code));
-  return userver::formats::json::ValueBuilder{response}.ExtractValue();
+  return MakeErrorBody(exc.message(), code, MakeExtra(context, false), rpc ? &rpc->id : nullptr);
 }
 
 std::string TonlibHandlerBase::MakeSuccessResponse(
   const HttpRequest& request, RequestContext& context, const SerializedResult& result, bool is_cached
 ) const {
-  const auto& session = context.GetData<multiclient::SessionPtr>(kSession);
-  const auto extra = session->to_string() + (is_cached ? ":c" : "");
-
+  const auto* rpc = GetRpcCall(context);
   auto& http_response = request.GetHttpResponse();
   http_response.SetContentType(userver::http::content_type::kApplicationJson);
   http_response.SetStatus(userver::server::http::HttpStatus::kOk);
-  return result.MakeSuccessBody(extra);
+  return result.MakeSuccessBody(MakeExtra(context, is_cached), rpc ? &rpc->id : nullptr);
 }
 
 void TonlibHandlerBase::LogJsonResponse(
@@ -73,29 +71,35 @@ void TonlibHandlerBase::LogJsonResponse(
   std::string_view response,
   userver::logging::Level level
 ) const {
+  const auto* rpc = GetRpcCall(context);
   const auto make_log_extra = [&] {
     userver::logging::LogExtra log_extra;
     log_extra.Extend("http_method", request.GetMethodStr());
-    log_extra.Extend("api_method", request.GetRequestPath());
+    log_extra.Extend("api_method", rpc ? rpc->method_path : request.GetRequestPath());
     log_extra.Extend("request", make_parsed_request());
     log_extra.Extend("response", userver::logging::JsonString{std::string{response}});
     return log_extra;
   };
-  if (!middleware::LogDebugRequest(context, *logger_, make_log_extra)) {
+  if (!middleware::LogDebugRequest(context, *logger_, make_log_extra, rpc != nullptr)) {
     LOG_TO(*logger_, level) << make_log_extra();
   }
 }
 
 void TonlibHandlerBase::LogMalformedRequest(const HttpRequest& request, RequestContext& context) const {
+  const auto* rpc = GetRpcCall(context);
   const auto make_log_extra = [&] {
     userver::logging::LogExtra log_extra;
     log_extra.Extend("http_method", request.GetMethodStr());
-    log_extra.Extend("api_method", request.GetRequestPath());
-    log_extra.Extend("request", request.RequestBody());
+    log_extra.Extend("api_method", rpc ? rpc->method_path : request.GetRequestPath());
+    if (rpc) {
+      log_extra.Extend("request", rpc->params);
+    } else {
+      log_extra.Extend("request", request.RequestBody());
+    }
     log_extra.Extend("response", "malformed request");
     return log_extra;
   };
-  if (!middleware::LogDebugRequest(context, *logger_, make_log_extra)) {
+  if (!middleware::LogDebugRequest(context, *logger_, make_log_extra, rpc != nullptr)) {
     LOG_WARNING_TO(*logger_) << make_log_extra();
   }
 }

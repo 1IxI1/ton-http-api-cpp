@@ -135,8 +135,10 @@ Records include `debug_request=true` and use the handler's usual API logger.
 The middleware adds a fallback record for early rejections, static content, and
 handlers without structured API logging. Its fallback logger defaults to
 `api-v2`; a handler can override it with `middlewares.debug-request-middleware.logger`.
-JSON-RPC forwards the header to the underlying REST request and logs each HTTP
-request once through its respective logger (`api-v2-jsonrpc` and `api-v2`).
+JSON-RPC invokes the REST handler in process. Debug requests produce one record
+for the envelope (`api-v2-jsonrpc`) and one for the dispatched method (`api-v2`).
+When upgrading a custom static configuration, remove the obsolete
+`jsonrpc-http-client` and `jsonrpc-http-client-core` components.
 This does not change logging thresholds for other records or requests. Log
 destinations and queue overflow policy still apply, including `@null` and
 `overflow_behavior: discard`. Requests must enter the HTTP middleware pipeline

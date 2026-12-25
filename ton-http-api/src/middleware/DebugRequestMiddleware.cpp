@@ -67,7 +67,8 @@ void LogFallback(
 bool LogDebugRequest(
   userver::server::request::RequestContext& context,
   userver::logging::LoggerRef logger,
-  userver::utils::function_ref<userver::logging::LogExtra()> make_log_extra
+  userver::utils::function_ref<userver::logging::LogExtra()> make_log_extra,
+  bool nested
 ) {
   auto* settings = context.GetDataOptional<DebugRequestLogSettings>(kDebugRequestLogSettings);
   if (!settings) {
@@ -93,7 +94,7 @@ bool LogDebugRequest(
       userver::logging::LogHelper log{logger, settings->level};
       log << extra;
     }
-    settings->record_written = true;
+    settings->record_written = !nested;
   } catch (const std::exception& exc) {
     LOG_ERROR() << "Failed to log debug request: " << exc;
   } catch (...) {

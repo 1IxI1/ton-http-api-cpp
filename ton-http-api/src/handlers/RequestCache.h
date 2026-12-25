@@ -2,16 +2,25 @@
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <unordered_map>
+#include <utility>
 
 #include "userver/cache/expirable_lru_cache.hpp"
 #include "userver/components/component_config.hpp"
 #include "userver/components/component_context.hpp"
 #include "userver/components/statistics_storage.hpp"
+#include "userver/engine/condition_variable.hpp"
+#include "userver/engine/deadline.hpp"
+#include "userver/engine/mutex.hpp"
+#include "userver/engine/task/cancel.hpp"
 #include "userver/utils/cached_hash.hpp"
 
 #include "RequestHash.h"
@@ -52,9 +61,18 @@ public:
   };
   using Cache = userver::cache::ExpirableLruCache<Key, Response, Hash, Equal>;
 
+  struct Lookup {
+    Response response;
+    bool cached;
+  };
+
   RequestCache(
     const userver::components::ComponentConfig& config, const userver::components::ComponentContext& context
   ) {
+    // All sendBoc variants are writes, including when a custom config enables caching.
+    if constexpr (std::is_same_v<Request, schemas::v2::SendBocRequest>) {
+      return;
+    }
     const auto cache_ways = config["cache_ways"].As<std::size_t>(16);
     const auto cache_size = config["cache_size"].As<std::size_t>(10000);
     const auto cache_ttl = config["cache_ttl"].As<std::chrono::milliseconds>(0);
@@ -71,7 +89,8 @@ public:
       const auto way_size = std::max(cache_size / cache_ways, 1ul);
       cache_ = std::make_unique<Cache>(cache_ways, way_size);
       cache_->SetMaxLifetime(cache_ttl);
-      cache_->SetBackgroundUpdate(userver::cache::BackgroundUpdateMode::kEnabled);
+      shard_count_ = cache_ways;
+      shards_ = std::make_unique<Shard[]>(shard_count_);
       cache_stats_holder_ = context.FindComponent<userver::components::StatisticsStorage>().GetStorage().RegisterWriter(
         "cache",
         [cache = cache_.get()](userver::utils::statistics::Writer& writer) { writer = *cache; },
@@ -110,8 +129,90 @@ public:
     }
   }
 
+  // A waiter owns its deadline and never cancels the loader. Only complete,
+  // successful responses enter the LRU; current waiters also share backend errors.
+  template <typename Loader>
+  std::optional<Lookup> GetOrLoad(const Key& key, userver::engine::Deadline deadline, Loader&& load) const {
+    if (!cache_) {
+      return Lookup{load(), false};
+    }
+    const auto cancelled = [deadline] {
+      return deadline.IsReached() || userver::engine::current_task::ShouldCancel();
+    };
+    auto& shard = shards_[key.GetHash() % shard_count_];
+    for (;;) {
+      // Check and register under one lock to close the miss/publication race.
+      // Never hold the lock over a Tonlib call or serialization.
+      std::unique_lock lock{shard.mutex};
+      if (cancelled()) {
+        return std::nullopt;
+      }
+      if (auto hit = cache_->GetOptionalNoUpdate(key)) {
+        return Lookup{std::move(*hit), true};
+      }
+      if (const auto it = shard.loading.find(key); it != shard.loading.end()) {
+        const auto pending = it->second;
+        if (!pending->ready.WaitUntil(lock, deadline, [&] { return pending->done; }) || cancelled()) {
+          return std::nullopt;
+        }
+        if (pending->error) {
+          std::rethrow_exception(pending->error);
+        }
+        if (pending->response) {
+          return Lookup{*pending->response, true};
+        }
+        // The loader itself was cancelled. A remaining caller may take over.
+        continue;
+      }
+
+      const auto pending = std::make_shared<Pending>();
+      shard.loading.emplace(key, pending);
+      lock.unlock();
+
+      std::exception_ptr error;
+      try {
+        auto response = load();
+        cache_->Put(key, response);
+        pending->response.emplace(std::move(response));
+      } catch (...) {
+        error = std::current_exception();
+      }
+
+      lock.lock();
+      const bool timed_out = cancelled();
+      if (error && !timed_out) {
+        pending->error = error;
+      }
+      pending->done = true;
+      shard.loading.erase(key);
+      lock.unlock();
+      pending->ready.NotifyAll();
+      if (timed_out) {
+        return std::nullopt;
+      }
+      if (error) {
+        std::rethrow_exception(error);
+      }
+      return Lookup{*pending->response, false};
+    }
+  }
+
 private:
+  struct Pending {
+    userver::engine::ConditionVariable ready;
+    bool done{false};
+    std::optional<Response> response;
+    std::exception_ptr error;
+  };
+
+  struct Shard {
+    userver::engine::Mutex mutex;
+    std::unordered_map<Key, std::shared_ptr<Pending>, Hash, Equal> loading;
+  };
+
   std::unique_ptr<Cache> cache_;
+  std::size_t shard_count_{0};
+  std::unique_ptr<Shard[]> shards_;
   userver::utils::statistics::Entry cache_stats_holder_;
 };
 

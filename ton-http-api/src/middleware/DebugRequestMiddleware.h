@@ -21,10 +21,12 @@ namespace ton_http::middleware {
 
 // Returns true when the request uses debug logging. The writer is only evaluated
 // for the first record of a marked request, independently of logger/span cutoffs.
+// A nested method record leaves the JSON-RPC envelope for the outer handler.
 bool LogDebugRequest(
   userver::server::request::RequestContext& context,
   userver::logging::LoggerRef logger,
-  userver::utils::function_ref<userver::logging::LogExtra()> make_log_extra
+  userver::utils::function_ref<userver::logging::LogExtra()> make_log_extra,
+  bool nested = false
 );
 
 class DebugRequestMiddleware final : public userver::server::middlewares::HttpMiddlewareBase {

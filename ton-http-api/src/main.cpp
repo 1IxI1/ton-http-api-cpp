@@ -62,8 +62,6 @@ int main(int argc, char* argv[]) {
   component_list.Append<userver::clients::http::MiddlewarePipelineComponent>();
   component_list.Append<userver::components::HttpClientCore>();
   component_list.Append<userver::components::HttpClient>();
-  component_list.Append<userver::components::HttpClientCore>("jsonrpc-http-client-core");
-  component_list.Append<userver::components::HttpClient>("jsonrpc-http-client");
   component_list.Append<userver::components::FsCache>("fs-cache-main");
   component_list.Append<ton_http::core::TonlibComponent>();
   // common handlers

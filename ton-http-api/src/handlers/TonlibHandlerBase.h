@@ -4,10 +4,10 @@
 #include <string>
 #include <string_view>
 
-#include "userver/formats/json/value.hpp"
+#include "JsonRpcMethod.h"
+#include "RequestTiming.h"
 #include "userver/logging/fwd.hpp"
 #include "userver/logging/level.hpp"
-#include "userver/server/handlers/http_handler_base.hpp"
 #include "userver/utils/function_ref.hpp"
 
 namespace multiclient {
@@ -26,11 +26,9 @@ namespace ton_http::handlers {
 
 class SerializedResult;
 
-class TonlibHandlerBase : public userver::server::handlers::HttpHandlerBase {
+class TonlibHandlerBase : public JsonRpcMethod {
 public:
-  using HttpRequest = userver::server::http::HttpRequest;
-  using RequestContext = userver::server::request::RequestContext;
-
+  static constexpr std::string_view kTiming{"request-timing"};
   static constexpr std::string_view kSession{"session"};
   static constexpr std::string_view kRequest{"request"};
 
@@ -44,7 +42,7 @@ public:
 protected:
   std::shared_ptr<multiclient::Session> CreateSession(RequestContext& context) const;
 
-  userver::formats::json::Value MakeErrorResponse(
+  std::string MakeErrorResponse(
     const HttpRequest& request, RequestContext& context, const utils::TonlibException& exc
   ) const;
   std::string MakeSuccessResponse(
@@ -62,6 +60,7 @@ protected:
   userver::logging::LoggerPtr logger_;
 
 private:
+  static std::string MakeExtra(RequestContext& context, bool cached);
   bool use_custom_serializer_;
 };
 

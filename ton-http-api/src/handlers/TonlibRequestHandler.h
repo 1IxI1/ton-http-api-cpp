@@ -1,7 +1,6 @@
 #pragma once
 
 #include <memory>
-#include <optional>
 #include <string>
 
 #include "RequestCache.h"
@@ -9,6 +8,8 @@
 #include "TonlibHandlerBase.h"
 #include "components/TonlibComponent.h"
 #include "schemas/v2.hpp"
+#include "userver/engine/task/current_task.hpp"
+#include "userver/server/request/task_inherited_data.hpp"
 #include "userver/yaml_config/merge_schemas.hpp"
 #include "utils/exceptions.hpp"
 
@@ -16,11 +17,6 @@ namespace ton_http::handlers {
 template <typename Request, typename Response>
 class TonlibRequestHandler : public TonlibHandlerBase {
 public:
-  using CacheKey = typename RequestCache<Request, SerializedResultPtr>::Key;
-  using Hash = typename RequestCache<Request, SerializedResultPtr>::Hash;
-  using Equal = typename RequestCache<Request, SerializedResultPtr>::Equal;
-  using Cache = typename RequestCache<Request, SerializedResultPtr>::Cache;
-
   explicit TonlibRequestHandler(
     const userver::components::ComponentConfig& config, const userver::components::ComponentContext& context
   ) :
@@ -28,8 +24,8 @@ public:
   }
 
   virtual Request ParseTonlibGetRequest(const HttpRequest& request, RequestContext& context) const = 0;
-  virtual Request ParseTonlibPostRequest(const HttpRequest& request, RequestContext&) const {
-    return userver::formats::json::FromString(request.RequestBody()).As<Request>();
+  virtual Request ParseTonlibPostRequest(const HttpRequest& request, RequestContext& context) const {
+    return GetPostParams(request, context).As<Request>();
   }
   virtual td::Status ValidateRequest(const Request&) const {
     return td::Status::OK();
@@ -57,7 +53,7 @@ public:
   std::string ReturnErrorResponse(
     const HttpRequest& request, RequestContext& context, const utils::TonlibException& exc, bool is_malformed
   ) const {
-    auto response_body = ToString(MakeErrorResponse(request, context, exc));
+    auto response_body = MakeErrorResponse(request, context, exc);
 
     if (!is_malformed) {
       LogResponse<userver::logging::Level::kWarning>(request, context, response_body);
@@ -74,16 +70,8 @@ public:
     return response_body;
   }
 
-  std::optional<SerializedResultPtr> TryGetCachedResponse(const std::optional<CacheKey>& key) const {
-    return cache_.Get(key);
-  }
-
-  void CacheResponse(const std::optional<CacheKey>& key, const SerializedResultPtr& response) const {
-    cache_.Put(key, response);
-  }
-
   std::string HandleRequestThrow(const HttpRequest& request, RequestContext& context) const override {
-    auto session = CreateSession(context);
+    context.SetData(std::string{kTiming}, RequestTiming{});
 
     // parse request
     try {
@@ -99,7 +87,7 @@ public:
     }
 
     // validate request
-    auto tonlib_request = context.GetData<Request>(kRequest);
+    const auto& tonlib_request = context.GetData<Request>(kRequest);
     if (auto validate_result = ValidateRequest(tonlib_request); validate_result.is_error()) {
       auto error = validate_result.move_as_error();
       return ReturnErrorResponse(
@@ -110,30 +98,39 @@ public:
       );
     }
 
-    // check cache
-    // Keep the same request snapshot for lookup and insertion across the Tonlib wait.
-    const auto cache_key = cache_.PrepareKey(tonlib_request);
-    if (auto tonlib_cached_response = TryGetCachedResponse(cache_key); tonlib_cached_response.has_value()) {
-      return ReturnTonlibResponse(request, context, *tonlib_cached_response.value(), true);
+    const auto* rpc = GetRpcCall(context);
+    const auto load = [&] {
+      // Some methods mutate their input. Keep the original for logging and the
+      // cache key, but only copy it and allocate a session for a real call.
+      if (rpc) {
+        userver::engine::current_task::SetDeadline(rpc->deadline);
+      }
+      auto input = tonlib_request;
+      auto session = CreateSession(context);
+      auto response = HandleRequestTonlibThrow(input, session);
+      if (response.is_error()) {
+        auto error = response.move_as_error();
+        throw utils::TonlibException{error.message().str(), error.code()};
+      }
+      return SerializedResult{response.move_as_ok()};
+    };
+
+    try {
+      const auto key = cache_.PrepareKey(tonlib_request);
+      if (!key) {
+        return ReturnTonlibResponse(request, context, load(), false);
+      }
+      const auto deadline = rpc ? rpc->deadline : userver::server::request::GetTaskInheritedDeadline();
+      const auto result = cache_.GetOrLoad(*key, deadline, [&] {
+        return std::make_shared<const SerializedResult>(load());
+      });
+      if (!result) {
+        return ReturnErrorResponse(request, context, utils::TonlibException{"request timed out", 504}, false);
+      }
+      return ReturnTonlibResponse(request, context, *result->response, result->cached);
+    } catch (const utils::TonlibException& exc) {
+      return ReturnErrorResponse(request, context, exc, false);
     }
-
-    auto tonlib_response = HandleRequestTonlibThrow(tonlib_request, session);
-    if (tonlib_response.is_error()) {
-      auto tonlib_error = tonlib_response.move_as_error();
-      return ReturnErrorResponse(
-        request, context, utils::TonlibException{tonlib_error.message().str(), tonlib_error.code()}, false
-      );
-    }
-
-    auto tonlib_result = tonlib_response.move_as_ok();
-
-    if (!cache_key) {
-      return ReturnTonlibResponse(request, context, SerializedResult{tonlib_result}, false);
-    }
-
-    const auto serialized_result = std::make_shared<const SerializedResult>(tonlib_result);
-    CacheResponse(cache_key, serialized_result);
-    return ReturnTonlibResponse(request, context, *serialized_result, false);
   }
 
   template <userver::logging::Level level = userver::logging::Level::kInfo>

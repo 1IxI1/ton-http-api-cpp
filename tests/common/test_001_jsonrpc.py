@@ -32,13 +32,31 @@ def test_legacy_non_object_params_become_empty_object(raw_api_request, params):
 
 
 @pytest.mark.validation
-def test_rpc_uses_ton_response_envelope(raw_api_request):
-    response = raw_api_request("POST", "jsonRPC", json={"jsonrpc": "2.0", "id": "test-id",
-                               "method": "detectHash", "params": {"hash": "0" * 64}})
-    success(response)
+@pytest.mark.parametrize("identifier", ['test-"id\\\n', 0, 2**63 + 1, None])
+def test_rpc_uses_ton_response_envelope(raw_api_request, identifier):
+    params = {"hash": "0" * 64}
+    rest = raw_api_request("POST", "detectHash", json=params)
+    response = raw_api_request("POST", "jsonRPC", json={"jsonrpc": "2.0", "id": identifier,
+                               "method": "detectHash", "params": params})
+    assert success(response) == success(rest)
     body = payload(response)
     assert "@extra" in body
-    assert "jsonrpc" not in body and "id" not in body
+    assert body["jsonrpc"] == "2.0" and body["id"] == identifier
+    assert "jsonrpc" not in payload(rest) and "id" not in payload(rest)
+
+
+@pytest.mark.validation
+@pytest.mark.parametrize("request_body,status", [
+    ({"method": 42}, 422),
+    ({"method": "unknown"}, 404),
+    ({"method": "detectHash", "params": [123]}, 422),
+    ({"method": "detectHash", "params": {}}, 422),
+    ({"method": "dnsResolve", "params": {"domain": "example.ton", "seqno": 0}}, 422),
+])
+def test_rpc_errors_keep_request_id(raw_api_request, request_body, status):
+    response = raw_api_request("POST", "jsonRPC", json={"id": -7, **request_body})
+    body = error(response, status)
+    assert body["jsonrpc"] == "2.0" and body["id"] == -7
 
 
 @pytest.mark.validation

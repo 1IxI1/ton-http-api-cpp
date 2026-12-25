@@ -1,9 +1,11 @@
 #pragma once
-#include "userver/clients/http/client.hpp"
+
+#include <unordered_map>
+
+#include "JsonRpcMethod.h"
 #include "userver/components/component_config.hpp"
 #include "userver/components/component_context.hpp"
 #include "userver/logging/component.hpp"
-#include "userver/server/handlers/http_handler_json_base.hpp"
 #include "userver/yaml_config/merge_schemas.hpp"
 
 namespace ton_http::handlers {
@@ -29,8 +31,7 @@ public:
 
 private:
   userver::logging::LoggerPtr logger_;
-  userver::clients::http::Client& http_client_;
-  std::string base_url_;
+  std::unordered_map<std::string_view, const JsonRpcMethod*> methods_;
 };
 
 }  // namespace ton_http::handlers

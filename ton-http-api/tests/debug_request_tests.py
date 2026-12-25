@@ -71,29 +71,18 @@ components_manager:
       path: /api/v2/detectHash
       method: GET,POST
       log-level: {handler_level}
+    handler-GetMasterchainInfo:
+      path: /api/v2/getMasterchainInfo
+      method: GET,POST
+      cache_enabled: true
     handler-JsonRpc:
       path: /api/v2/jsonRPC
       method: GET,POST
       log-level: {handler_level}
       logger: api-v2-jsonrpc
-      port: {self.port}
       middlewares:
         debug-request-middleware:
           logger: api-v2-jsonrpc
-    dns-client:
-      fs-task-processor: fs-task-processor
-    http-client-middleware-pipeline:
-      middlewares:
-        http-client-middleware-disabled:
-          enabled: false
-        http-client-middleware-override:
-          enabled: false
-    jsonrpc-http-client-core:
-      thread-name-prefix: debug-test-client
-      threads: 1
-      fs-task-processor: fs-task-processor
-    jsonrpc-http-client:
-      core-component: jsonrpc-http-client-core
 """)
         self.output = (self.root / "service.log").open("w")
         self.process = subprocess.Popen(
@@ -243,23 +232,49 @@ class DebugRequestTest(unittest.TestCase):
         identifiers = [record["request"]["id"] for record in records]
         self.assertEqual(set(identifiers), {f"concurrent_{index:03d}" for index in range(1, 40, 2)})
 
-    def test_jsonrpc_forwarding_and_outer_record(self):
+    def test_jsonrpc_method_and_outer_record(self):
         for marker in ["TrUe", "false", None]:
             with self.subTest(marker=marker):
                 identifier = f"rpc_{marker}"
-                data = json.dumps({"method": "detectHash", "params": {"id": identifier}})
+                data = json.dumps({"method": "detectHash", "id": 5, "params": {"id": identifier}})
                 self.assertEqual(self.service.request(path="/api/v2/jsonRPC", marker=marker, data=data)[0], 200)
                 expected = 1 if marker == "TrUe" else 0
-                self.assertEqual(len(self.records_for(identifier)), expected)
+                inner = self.records_for(identifier)
+                self.assertEqual(len(inner), expected)
                 outer = self.records_for(identifier, "rpc")
                 self.assertEqual(len(outer), expected)
                 if expected:
+                    self.assertEqual(inner[0]["api_method"], "/api/v2/detectHash")
+                    self.assertEqual(inner[0]["request"], {"id": identifier})
                     self.assertEqual(outer[0]["level"], "INFO")
                     self.assertEqual(outer[0]["request"]["method"], "detectHash")
-                    self.assertEqual(outer[0]["response"], {"ok": True})
+                    self.assertEqual(outer[0]["response"]["id"], 5)
+                    self.assertEqual(outer[0]["response"]["result"], {"id": identifier})
         before = len(self.service.records("rpc"))
-        self.assertEqual(self.service.request(path="/api/v2/jsonRPC", marker="true", data="{}")[0], 500)
+        self.assertEqual(self.service.request(path="/api/v2/jsonRPC", marker="true", data="{}")[0], 422)
         self.assertEqual(len(self.service.records("rpc")), before + 1)
+
+    def test_rpc_and_rest_share_cached_result_without_internal_posts(self):
+        path = "/api/v2/getMasterchainInfo"
+        status, data = self.service.request(path=path, data="{}")
+        self.assertEqual(status, 200)
+        rest = json.loads(data)
+        self.assertNotIn("id", rest)
+        self.assertNotIn("jsonrpc", rest)
+        for identifier, params, expected in [(7, {}, 200), ('q"\\\n', [], 200), (0, {"bad": 1}, 422)]:
+            data = json.dumps({"method": "getMasterchainInfo", "id": identifier, "params": params})
+            status, response = self.service.request(path="/api/v2/jsonRPC", data=data)
+            self.assertEqual(status, expected)
+            body = json.loads(response)
+            self.assertEqual(body["jsonrpc"], "2.0")
+            self.assertEqual(body["id"], identifier)
+            self.assertEqual(body["ok"], expected == 200)
+            if expected == 200:
+                self.assertEqual(body["result"], rest["result"])
+                self.assertRegex(body["@extra"], r"^\d+:_:[\d.e+-]+:c$")
+            else:
+                self.assertEqual(body["code"], 422)
+        self.assertEqual(json.loads(self.service.request(path=path)[1]), {"posts": 1, "loads": 1})
 
     def test_configurable_severity(self):
         for level in ["trace", "debug", "warning", "error", "critical"]:

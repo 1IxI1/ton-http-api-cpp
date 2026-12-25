@@ -18,7 +18,8 @@ paths:
       summary: JSON-RPC endpoint
       description: >-
         All API methods are available through this single endpoint. Send the method name in the
-        `method` field and parameters as a dictionary in `params`.
+        `method` field and parameters as a dictionary in `params`. Responses include `jsonrpc: "2.0"`
+        and echo the request `id` alongside the usual TON fields, including on errors and cache hits.
       operationId: jsonRPC_post
       requestBody:
         content:
@@ -33,9 +34,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TonlibResponse'
+                $ref: '#/components/schemas/JsonRpcResponse'
         default:
-          $ref: '#/components/responses/default'
+          description: The JSON-RPC method or its request failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonRpcErrorResponse'
       security:
         - APIKeyHeader: [ ]
         - APIKeyQuery: [ ]
@@ -2791,6 +2796,14 @@ components:
             Useful when a real signature is not yet available.
           type: boolean
           default: true
+    JsonRpcId:
+      description: >-
+        The caller's string or numeric identifier, returned without changing its type.
+        The response id is null if the request has no identifiable id.
+      oneOf:
+        - type: string
+        - type: number
+      nullable: true
     JsonRpcRequest:
       description: >-
         Request to the JSON-RPC endpoint. Set `method` to the API method name (e.g.,
@@ -2798,10 +2811,7 @@ components:
       type: object
       additionalProperties: false
       required:
-        - jsonrpc
-        - id
         - method
-        - params
       properties:
         jsonrpc:
           description: >-
@@ -2809,7 +2819,7 @@ components:
           type: string
           default: '2.0'
         id:
-          type: string
+          $ref: '#/components/schemas/JsonRpcId'
         method:
           description: >-
             API method name to invoke (e.g., `getMasterchainInfo`, `getAddressBalance`).
@@ -4503,7 +4513,7 @@ components:
             JSON-RPC protocol version identifier.
           type: string
         id:
-          type: string
+          $ref: '#/components/schemas/JsonRpcId'
     TonlibErrorResponse:
       description: >-
         The `ok` field is always false, `code` contains the HTTP status, and `error` describes what
@@ -4541,11 +4551,11 @@ components:
         jsonrpc:
           type: string
         id:
-          type: string
+          $ref: '#/components/schemas/JsonRpcId'
     JsonRpcResponse:
       allOf:
         - type: object
-          additionalProperties: false
+          additionalProperties: true
           required:
             - jsonrpc
             - id
@@ -4556,12 +4566,12 @@ components:
               type: string
               default: '2.0'
             id:
-              type: string
+              $ref: '#/components/schemas/JsonRpcId'
         - $ref: '#/components/schemas/TonlibResponse'
     JsonRpcErrorResponse:
       allOf:
         - type: object
-          additionalProperties: false
+          additionalProperties: true
           required:
             - jsonrpc
             - id
@@ -4572,7 +4582,7 @@ components:
               type: string
               default: '2.0'
             id:
-              type: string
+              $ref: '#/components/schemas/JsonRpcId'
         - $ref: '#/components/schemas/TonlibErrorResponse'
     DetectAddress:
       type: object

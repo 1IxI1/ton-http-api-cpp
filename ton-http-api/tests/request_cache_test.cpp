@@ -1,3 +1,4 @@
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <iostream>
@@ -8,11 +9,14 @@
 #include <userver/components/component_base.hpp>
 #include <userver/components/minimal_component_list.hpp>
 #include <userver/components/run.hpp>
+#include <userver/engine/single_consumer_event.hpp>
 #include <userver/engine/sleep.hpp>
 #include <userver/formats/json.hpp>
+#include <userver/utils/async.hpp>
 #include <userver/yaml_config/merge_schemas.hpp>
 
 #include "handlers/RequestCache.h"
+#include "handlers/RequestTiming.h"
 #include "handlers/SerializedResult.h"
 #include "schemas/v2.hpp"
 
@@ -150,9 +154,13 @@ void CheckSchemaKeys() {
     json::FromString(prefix + R"(,"method":"seqno","stack":[)" + list + "]}").As<schemas::RunGetMethodStdRequest>();
   const auto original = request;
   const StackCache::Key key{request};
+  StackCache::Cache cache{1, 4};
+  cache.Put(key, 1);
   std::get<userver::utils::Box<schemas::TvmStackEntryList>>(request.stack[0])->list.elements.clear();
   Check(StackCache::Equal{}(key, StackCache::Key{original}), "nested request mutation changed a prepared key");
   Check(!StackCache::Equal{}(key, StackCache::Key{request}), "nested stack change was ignored");
+  Check(cache.GetOptionalNoUpdate(StackCache::Key{original}) == 1, "identical stack missed");
+  Check(!cache.GetOptionalNoUpdate(StackCache::Key{request}), "changed stack hit a cached result");
 }
 
 void CheckStructuralHash() {
@@ -227,6 +235,26 @@ void CheckResponseCompatibility() {
   CheckResponseBody(result);
 }
 
+void CheckRequestMetadata() {
+  using ton_http::handlers::MakeErrorBody;
+  using ton_http::handlers::RequestTiming;
+  const RequestTiming timing{RequestTiming::Clock::time_point{}};
+  const auto end = timing.start + 1234us;
+  Check(timing.Extra({}, true, 123, end) == "123:_:1.234:c", "cache hit timing changed");
+  Check(timing.Extra({}, false, 124, end) == "124:_:1.234", "pre-session error timing changed");
+  const std::size_t workers[] = {7, 9};
+  Check(timing.Extra(workers, false, 125, end) == "125:7,9:1.234", "worker ids or timing changed");
+
+  const auto rest = json::FromString(MakeErrorBody("failed", 542, "request:_:2"));
+  Check(!rest.HasMember("id") && !rest.HasMember("jsonrpc"), "REST error included RPC fields");
+  for (const auto* encoded : {R"("escaped\"\\\n")", "0", "9223372036854775809", "null"}) {
+    const auto id = json::FromString(encoded);
+    const auto error = json::FromString(MakeErrorBody("failure\"\n", 422, "_", &id));
+    Check(error["jsonrpc"].As<std::string>() == "2.0" && error["id"] == id, "RPC error lost id or version");
+    Check(!error["ok"].As<bool>() && error["error"].As<std::string>() == "failure\"\n", "RPC error changed");
+  }
+}
+
 struct CountedResponse {
   explicit CountedResponse(std::string data) : value(std::move(data)) {
   }
@@ -287,8 +315,10 @@ void CheckSerializedCache(
       const auto hit = cache.Get(key);
       Check(hit.has_value() && *hit == payload, "cache copied the serialized payload");
       const auto extra = std::to_string(i) + ":c";
-      auto body = json::FromString((*hit)->MakeSuccessBody(extra));
+      const auto id = json::ValueBuilder{i}.ExtractValue();
+      auto body = json::FromString((*hit)->MakeSuccessBody(extra, &id));
       Check(body["@extra"].As<std::string>() == extra, "cached request metadata reused");
+      Check(body["id"] == id && body["jsonrpc"].As<std::string>() == "2.0", "cached RPC metadata reused");
       Check(body["result"].As<std::string>() == response.value, "cached result changed");
     }
     Check(CountedResponse::serializations == 1, "cache hits serialized the result again");
@@ -322,6 +352,63 @@ void CheckSerializedCache(
   Check(CountedResponse::serializations == 1, "concurrent readers serialized the result");
 }
 
+void CheckConcurrentReads(TestCache& cache, bool fail) {
+  using userver::engine::Deadline;
+  using userver::engine::SingleConsumerEvent;
+  const auto key = cache.PrepareKey({fail ? "failing" : "concurrent"});
+  const auto other_key = cache.PrepareKey({"unrelated"});
+  const auto deadline = Deadline::FromDuration(5s);
+  std::atomic<int> calls{0};
+  SingleConsumerEvent started, joining, release;
+  const auto read = [&] {
+    return cache.GetOrLoad(*key, deadline, [&] {
+      if (++calls == 1) {
+        started.Send();
+        Check(release.WaitForEventUntil(deadline), "loader barrier timed out");
+      }
+      if (fail) {
+        throw std::runtime_error("load failed");
+      }
+      return 42;
+    });
+  };
+  auto first = userver::utils::Async("first", read);
+  Check(started.WaitForEventUntil(deadline), "loader did not start");
+  auto second = userver::utils::Async("second", [&] {
+    joining.Send();
+    return read();
+  });
+  Check(joining.WaitForEventUntil(deadline), "second reader did not start");
+  // The component runs on one worker. Yield to both readers with the loader
+  // held at the barrier, and let a third caller exhaust only its own budget.
+  const auto expired = cache.GetOrLoad(*key, Deadline::FromDuration(5ms), [] { return 100; });
+  const auto independent = cache.GetOrLoad(*other_key, deadline, [] { return 99; });
+  release.Send();
+  Check(!expired, "timed out waiter started a new load or received an answer");
+  Check(independent && independent->response == 99, "unrelated key blocked behind the loader");
+  if (fail) {
+    for (auto* task : {&first, &second}) {
+      try {
+        task->Get();
+        Check(false, "load failure was lost");
+      } catch (const std::runtime_error& error) {
+        Check(std::string{error.what()} == "load failed", "unexpected error delivered to waiter");
+      }
+    }
+    Check(!cache.Get(key), "failure was cached");
+    const auto retry = cache.GetOrLoad(*key, deadline, [] { return 43; });
+    Check(retry && !retry->cached && retry->response == 43, "failed key could not be retried");
+  } else {
+    const auto loaded = first.Get();
+    const auto joined = second.Get();
+    Check(loaded && !loaded->cached && loaded->response == 42, "first reader did not load");
+    Check(joined && joined->cached && joined->response == 42, "second reader did not share the result");
+    const auto hit = read();
+    Check(hit && hit->cached && hit->response == 42, "subsequent read was not cached");
+  }
+  Check(calls == 1, "concurrent readers created multiple backend sessions");
+}
+
 class CacheTestComponent final : public userver::components::ComponentBase {
 public:
   static userver::yaml_config::Schema GetStaticConfigSchema() {
@@ -349,6 +436,10 @@ properties:
     const userver::components::ComponentConfig& config, const userver::components::ComponentContext& context
   ) :
       ComponentBase(config, context) {
+    {
+      ton_http::handlers::RequestCache<schemas::SendBocRequest, int> writes{config, context};
+      Check(!writes.PrepareKey({}), "sendBoc can enter the read cache");
+    }
     CheckSerializedCache(config, context);
     TestCache cache{config, context};
     auto& serializations = CountedRequest::serializations;
@@ -393,6 +484,9 @@ properties:
     CheckSchemaKeys();
     CheckStructuralHash();
     CheckResponseCompatibility();
+    CheckRequestMetadata();
+    CheckConcurrentReads(cache, false);
+    CheckConcurrentReads(cache, true);
   }
 };
 

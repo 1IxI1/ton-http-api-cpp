@@ -98,17 +98,6 @@ components_manager:
       user-agent#fallback: empty
     http-client:
       core-component: http-client-core
-    jsonrpc-http-client-core:
-      pool-statistics-disable: true
-      thread-name-prefix: jsonrpc-http-client
-      threads: $http_worker_threads
-      threads#fallback: 2
-      fs-task-processor: fs-task-processor
-      destination-metrics-auto-max-size: 0
-      user-agent: $http_worker_user_agent
-      user-agent#fallback: empty
-    jsonrpc-http-client:
-      core-component: jsonrpc-http-client-core
     fs-cache-main:
       dir: $static_content_dir
       dir#fallback: /app/static/
@@ -418,8 +407,6 @@ components_manager:
       middlewares:
         debug-request-middleware:
           logger: api-v2-jsonrpc
-      port: $server_port
-      port#fallback: 8081
       log-level: error
 
     #

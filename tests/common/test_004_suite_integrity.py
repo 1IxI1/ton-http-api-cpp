@@ -15,7 +15,10 @@ def test_endpoint_inventory_matches_routes_and_rpc_allowlist():
     assert routes == set(ENDPOINT_TESTS)
     rpc = (REPO / "ton-http-api/src/handlers/JsonRpcHandler.cpp").read_text()
     allowlist = rpc.split("kAllowedMethods = {", 1)[1].split("};", 1)[0]
-    assert set(re.findall(r'"(\w+)"', allowlist)) == routes
+    dispatch = re.findall(r'\{"(\w+)", "(handler-\w+)"\}', allowlist)
+    configured = re.findall(r'^\s+(handler-\w+):\n\s+path: /api/v2/(\w+)\s*$', config, re.MULTILINE)
+    assert len(dispatch) == len(routes)
+    assert dict(dispatch) == {path: name for name, path in configured if path in routes}
 
 
 @pytest.mark.parametrize("method,path", ENDPOINT_TESTS.items(), ids=ENDPOINT_TESTS)

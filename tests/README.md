@@ -48,7 +48,7 @@ endpoint tests. POST-only parametrized tests are skipped in a GET-only run.
 
 ## Coverage and intentional failures
 
-`coverage_matrix.py` maps all 38 named methods (including aliases) to tests.
+`coverage_matrix.py` maps all 39 named methods (including aliases) to tests.
 Local checks compare the inventory with configured routes and the JSON-RPC
 allowlist, reject placeholder test files, and catch duplicate test function names.
 This is endpoint presence coverage, not line or branch coverage.
@@ -65,14 +65,13 @@ Known regressions deliberately assert desired behavior without `xfail`:
   resolver VM failure, including at a pinned block.
 - `getConfigParam` must reject simultaneous `param` and `config_id` on every
   transport.
-- Malformed JSON-RPC envelopes should return HTTP 422 with the standard error
-  body, matching REST validation, rather than an empty HTTP 500.
 - An unknown legacy stack type is invalid client input and should return HTTP
   422, rather than the current HTTP 542. This mismatch was found by the new tests.
 
 Compatibility tests retain observed behavior where no change has been agreed:
-legacy transaction `lt=0`, JSON-RPC's TON response envelope and ignored non-object
-params, and the 404 fallback for GET on POST-only REST routes.
+legacy transaction `lt=0`, JSON-RPC's ignored scalar params, and the 404
+fallback for GET on POST-only REST routes. JSON-RPC tests also check that the TON
+envelope includes the original request id and malformed envelopes return HTTP 422.
 
 ## Safety and remaining work
 
