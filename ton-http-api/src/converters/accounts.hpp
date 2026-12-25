@@ -1,11 +1,18 @@
 #pragma once
-#include <ranges>
+#include <algorithm>
+#include <iterator>
+#include <string_view>
 
 
 #include "auto/tl/tonlib_api.h"
 #include "common.hpp"
+#include "core/types.hpp"
 #include "schemas/v2.hpp"
+#include "td/utils/base64.h"
 #include "userver/formats/serialize/common_containers.hpp"
+#include "utils/exceptions.hpp"
+#include "vm/boc.h"
+#include "vm/cells/CellSlice.h"
 
 
 namespace ton_http::converters {
@@ -56,35 +63,55 @@ inline schemas::v2::ExtendedAddressInformation Convert(const tonlib_api::getAcco
   return result;
 }
 
-inline void DecodeWalletV1Data(schemas::v2::WalletInformation& value, const td::Ref<vm::Cell>& data) {
-  auto cs = vm::CellSlice{vm::NoVm{}, data};
-  value.seqno = cs.fetch_long(32);
-  value.wallet = true;
-}
-
-inline void DecodeWalletV3Data(schemas::v2::WalletInformation& value, const td::Ref<vm::Cell>& data) {
-  auto cs = vm::CellSlice{vm::NoVm{}, data};
-  value.seqno = cs.fetch_long(32);
-  value.wallet_id = cs.fetch_long(32);
-  value.wallet = true;
-}
-
-inline void DecodeWalletV5Data(schemas::v2::WalletInformation& value, const td::Ref<vm::Cell>& data) {
-  auto cs = vm::CellSlice{vm::NoVm{}, data};
-  value.is_signature_allowed = cs.fetch_long(1);
-  value.seqno = cs.fetch_long(32);
-  value.wallet_id = cs.fetch_long(32);
-  value.wallet = true;
-}
-
-// Telegram wallet (https://github.com/ton-blockchain/tg-wallet-contract) storage is revision
-// prefixed: revision(8), seqno(32), subwallet_id(32), public_key(256). New contract revisions may
-// only append fields to the end, so this prefix stays valid.
-inline void DecodeWalletTgData(schemas::v2::WalletInformation& value, const td::Ref<vm::Cell>& data) {
-  auto cs = vm::CellSlice{vm::NoVm{}, data};
-  cs.advance(8);  // storage revision
+template <typename LoadData>
+void DecodeWalletData(schemas::v2::WalletInformation& value, std::string_view code_hash, LoadData load_data) {
+  using Type = schemas::v2::WalletInformation::Wallet_Type;
+  enum class Layout { V1, V3, V5, Telegram };
+  struct Decoder {
+    std::string_view hash;
+    Type type;
+    Layout layout;
+  };
+  static constexpr Decoder decoders[] = {
+    {"oM/CxIruFqJx8s/AtzgtgXVs7LEBfQd/qqs7tgL2how=", Type::kWalletV1R1, Layout::V1},
+    {"1JAvzJ+tdGmPqONTIgpo2g3PcuMryy657gQhfBfTBiw=", Type::kWalletV1R2, Layout::V1},
+    {"WHzHie/xyE9G7DeX5F/ICaFP9a4k8eDHpqmcydyQYf8=", Type::kWalletV1R3, Layout::V1},
+    {"XJpeaMEI4YchoHxC+ZVr+zmtd+xtYktgxXbsiO7mUyk=", Type::kWalletV2R1, Layout::V1},
+    {"/pUw0yQ4Uwg+8u8LTCkIwKv2+hwx6iQ6rKpb+MfXU/E=", Type::kWalletV2R2, Layout::V1},
+    {"thBBpYp5gLlG6PueGY48kE0keZ/6NldOpCUcQaVm9YE=", Type::kWalletV3R1, Layout::V3},
+    {"hNr6RJ+Ypph3ibojI1gHK8D3bcRSQAKl0JGLmnXS1Zk=", Type::kWalletV3R2, Layout::V3},
+    {"ZN1UgFUixb6KnbWc6gEFzPDQh4bKeb64y3nogKjXMi0=", Type::kWalletV4R1, Layout::V3},
+    {"/rX/aCDi/w2Ug+fg1iyBfYRniftK5YDIeIZtlZ2r1cA=", Type::kWalletV4R2, Layout::V3},
+    {"89fKU0k97trCizgZhqhJQDy6w9LFhHea8IEGWvCsS5M=", Type::kWalletV5Beta, Layout::V5},
+    {"IINLe3KxEhR+Gy+0V7hOdNGjDwT3N9T2KmaOlVLSty8=", Type::kWalletV5R1, Layout::V5},
+    // Both Telegram wallet stubs delegate to config[-123]. Storage revisions only append fields.
+    {"kUmuUcHkaJcQzr94MCl7Fqz7rbNjqSClN4k+f/7sp2g=", Type::kTgWallet, Layout::Telegram},
+    {"4wkRQgvvEZHAnc5Yud8rTKTC2cODzDtqkRcDSf+nDiw=", Type::kTgWallet, Layout::Telegram},
+  };
+  const auto* decoder = std::ranges::find(decoders, code_hash, &Decoder::hash);
+  if (decoder == std::end(decoders)) {
+    return;
+  }
+  auto data = load_data();
+  if (data.is_error()) {
+    return;
+  }
+  auto cs = vm::CellSlice{vm::NoVm{}, data.move_as_ok()};
+  const auto layout = decoder->layout;
+  const unsigned prefix_bits = layout == Layout::Telegram ? 8 : layout == Layout::V5 ? 1 : 0;
+  if (!cs.have(prefix_bits + (layout == Layout::V1 ? 32 : 64))) {
+    return;
+  }
+  if (layout == Layout::Telegram) {
+    cs.advance(8);  // storage revision
+  } else if (layout == Layout::V5) {
+    value.is_signature_allowed = cs.fetch_ulong(1) != 0;
+  }
   value.seqno = cs.fetch_ulong(32);
-  value.wallet_id = cs.fetch_long(32);
+  if (layout != Layout::V1) {
+    value.wallet_id = cs.fetch_ulong(32);
+  }
+  value.wallet_type = decoder->type;
   value.wallet = true;
 }
 
@@ -94,7 +121,7 @@ inline schemas::v2::WalletInformation Convert<schemas::v2::WalletInformation>(
 ) {
   schemas::v2::WalletInformation result;
 
-  // auto r_code_hash =
+  result.wallet = false;
   result.balance = types::int256{std::to_string(value->balance_ < 0 ? 0 : value->balance_)};
   if (value->code_.empty()) {
     if (value->frozen_hash_.empty()) {
@@ -109,51 +136,8 @@ inline schemas::v2::WalletInformation Convert<schemas::v2::WalletInformation>(
 
   if (!value->code_.empty()) {
     if (auto r_cell = vm::std_boc_deserialize(value->code_); r_cell.is_ok()) {
-      auto code_cell = r_cell.move_as_ok();
-      auto code_hash_b64 = td::base64_encode(code_cell->get_hash().as_slice());
-      if (auto r_data = vm::std_boc_deserialize(value->data_); r_data.is_ok()) {
-        auto data = r_data.move_as_ok();
-        if (code_hash_b64 == "oM/CxIruFqJx8s/AtzgtgXVs7LEBfQd/qqs7tgL2how=") {
-          result.wallet_type = schemas::v2::WalletInformation::Wallet_Type::kWalletV1R1;
-          DecodeWalletV1Data(result, data);
-        } else if (code_hash_b64 == "1JAvzJ+tdGmPqONTIgpo2g3PcuMryy657gQhfBfTBiw=") {
-          result.wallet_type = schemas::v2::WalletInformation::Wallet_Type::kWalletV1R2;
-          DecodeWalletV1Data(result, data);
-        } else if (code_hash_b64 == "WHzHie/xyE9G7DeX5F/ICaFP9a4k8eDHpqmcydyQYf8=") {
-          result.wallet_type = schemas::v2::WalletInformation::Wallet_Type::kWalletV1R3;
-          DecodeWalletV1Data(result, data);
-        } else if (code_hash_b64 == "XJpeaMEI4YchoHxC+ZVr+zmtd+xtYktgxXbsiO7mUyk=") {
-          result.wallet_type = schemas::v2::WalletInformation::Wallet_Type::kWalletV2R1;
-          DecodeWalletV1Data(result, data);
-        } else if (code_hash_b64 == "/pUw0yQ4Uwg+8u8LTCkIwKv2+hwx6iQ6rKpb+MfXU/E=") {
-          result.wallet_type = schemas::v2::WalletInformation::Wallet_Type::kWalletV2R2;
-          DecodeWalletV1Data(result, data);
-        } else if (code_hash_b64 == "thBBpYp5gLlG6PueGY48kE0keZ/6NldOpCUcQaVm9YE=") {
-          result.wallet_type = schemas::v2::WalletInformation::Wallet_Type::kWalletV3R1;
-          DecodeWalletV3Data(result, data);
-        } else if (code_hash_b64 == "hNr6RJ+Ypph3ibojI1gHK8D3bcRSQAKl0JGLmnXS1Zk=") {
-          result.wallet_type = schemas::v2::WalletInformation::Wallet_Type::kWalletV3R2;
-          DecodeWalletV3Data(result, data);
-        } else if (code_hash_b64 == "ZN1UgFUixb6KnbWc6gEFzPDQh4bKeb64y3nogKjXMi0=") {
-          result.wallet_type = schemas::v2::WalletInformation::Wallet_Type::kWalletV4R1;
-          DecodeWalletV3Data(result, data);
-        } else if (code_hash_b64 == "/rX/aCDi/w2Ug+fg1iyBfYRniftK5YDIeIZtlZ2r1cA=") {
-          result.wallet_type = schemas::v2::WalletInformation::Wallet_Type::kWalletV4R2;
-          DecodeWalletV3Data(result, data);
-        } else if (code_hash_b64 == "89fKU0k97trCizgZhqhJQDy6w9LFhHea8IEGWvCsS5M=") {
-          result.wallet_type = schemas::v2::WalletInformation::Wallet_Type::kWalletV5Beta;
-          DecodeWalletV5Data(result, data);
-        } else if (code_hash_b64 == "IINLe3KxEhR+Gy+0V7hOdNGjDwT3N9T2KmaOlVLSty8=") {
-          result.wallet_type = schemas::v2::WalletInformation::Wallet_Type::kWalletV5R1;
-          DecodeWalletV5Data(result, data);
-        } else if (code_hash_b64 == "kUmuUcHkaJcQzr94MCl7Fqz7rbNjqSClN4k+f/7sp2g=" ||
-                   code_hash_b64 == "4wkRQgvvEZHAnc5Yud8rTKTC2cODzDtqkRcDSf+nDiw=") {
-          // an immutable stub jumping to the code stored in config[-123], so the code hash is
-          // the same for every revision of the Telegram wallet
-          result.wallet_type = schemas::v2::WalletInformation::Wallet_Type::kTgWallet;
-          DecodeWalletTgData(result, data);
-        }
-      }
+      const auto hash = td::base64_encode(r_cell.move_as_ok()->get_hash().as_slice());
+      DecodeWalletData(result, hash, [&] { return vm::std_boc_deserialize(value->data_); });
     }
   }
   return result;
@@ -252,6 +236,9 @@ inline schemas::v2::TokenData Convert(core::TokenDataResultPtr& value) {
     result.index = types::int256{val->index_};
     if (!val->collection_address_.empty()) {
       result.collection_address = types::ton_addr{val->collection_address_};
+    }
+    if (!val->init_) {
+      return result;
     }
     if (!val->owner_address_.empty()) {
       result.owner_address = types::ton_addr{val->owner_address_};

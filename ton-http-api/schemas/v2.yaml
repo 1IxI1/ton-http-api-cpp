@@ -3634,8 +3634,7 @@ components:
           $ref: '#/components/schemas/TokenContent'
     NftItemData:
       description: >-
-        Individual NFT data. Contains the item index, collection reference, current owner, and
-        item-specific content/metadata.
+        Individual NFT data. The owner and content are omitted until the item is initialized.
       type: object
       additionalProperties: false
       required:
@@ -3644,7 +3643,6 @@ components:
         - contract_type
         - init
         - index
-        - content
       properties:
         '@type':
           description: >-
@@ -3666,7 +3664,7 @@ components:
           default: nft_item
         init:
           description: >-
-            Returns `true` if this NFT item has been initialized (deployed); otherwise `false`.
+            Whether the deployed NFT item has been initialized.
           type: boolean
         index:
           description: >-
@@ -3682,7 +3680,7 @@ components:
           $ref: '#/components/schemas/TonAddr'
         content:
           description: >-
-            NFT item metadata and content (name, description, image URL).
+            NFT item metadata and content (name, description, image URL). Present when `init` is true.
           oneOf:
             - $ref: '#/components/schemas/TokenContent'
             - $ref: '#/components/schemas/DnsContent'
@@ -4846,15 +4844,16 @@ components:
             - tg-wallet
         seqno:
           description: >-
-            Wallet contract sequence number. Used for replay protection: each outgoing transaction
+            Unsigned 32-bit wallet sequence number. Used for replay protection: each outgoing transaction
             must include the current `seqno` and increments it by 1. Fetch the current value before
             sending a transaction.
           type: integer
           format: int64
         wallet_id:
           description: >-
-            Subwallet identifier. Allows creating multiple wallets from one key.
+            Unsigned 32-bit subwallet identifier. Allows creating multiple wallets from one key.
           type: integer
+          format: int64
         is_signature_allowed:
           description: >-
             Whether signature authentication is enabled for this wallet (v5 wallets only).

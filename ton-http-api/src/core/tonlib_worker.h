@@ -1,6 +1,7 @@
 #pragma once
 #include "tonlib-multiclient/multi_client.h"
 #include "tonlib-multiclient/request.h"
+#include "tokens.h"
 #include "types.hpp"
 #include "userver/engine/future.hpp"
 
@@ -205,6 +206,7 @@ public:
 
 private:
   multiclient::MultiClient tonlib_;
+  mutable tokens::ParentContracts token_parents_;
 
   [[nodiscard]] td::Result<multiclient::SessionPtr> get_session(
     const multiclient::RequestParameters& options, multiclient::SessionPtr&& session
@@ -249,37 +251,11 @@ private:
     multiclient::SessionPtr session = nullptr
   ) const;
 
-  [[nodiscard]] td::Result<TokenDataResultPtr> checkJettonMaster(
-    std::int64_t smc_id,
+  [[nodiscard]] td::Result<tonlib_api::smc_load::ReturnType> loadContractAtBlock(
     const std::string& address,
-    bool skip_verification = false,
-    std::optional<std::int32_t> seqno = std::nullopt,
-    std::optional<bool> archival = std::nullopt,
-    multiclient::SessionPtr session = nullptr
-  ) const;
-  [[nodiscard]] td::Result<TokenDataResultPtr> checkJettonWallet(
-    std::int64_t smc_id,
-    const std::string& address,
-    bool skip_verification = false,
-    std::optional<std::int32_t> seqno = std::nullopt,
-    std::optional<bool> archival = std::nullopt,
-    multiclient::SessionPtr session = nullptr
-  ) const;
-  [[nodiscard]] td::Result<TokenDataResultPtr> checkNFTCollection(
-    std::int64_t smc_id,
-    const std::string& address,
-    bool skip_verification = false,
-    std::optional<std::int32_t> seqno = std::nullopt,
-    std::optional<bool> archival = std::nullopt,
-    multiclient::SessionPtr session = nullptr
-  ) const;
-  [[nodiscard]] td::Result<TokenDataResultPtr> checkNFTItem(
-    std::int64_t smc_id,
-    const std::string& address,
-    bool skip_verification = false,
-    std::optional<std::int32_t> seqno = std::nullopt,
-    std::optional<bool> archival = std::nullopt,
-    multiclient::SessionPtr session = nullptr
+    const tonlib_api::ton_blockIdExt& block,
+    std::optional<bool> archival,
+    multiclient::SessionPtr session
   ) const;
 
   template <typename T>

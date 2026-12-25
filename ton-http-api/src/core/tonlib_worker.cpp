@@ -39,15 +39,23 @@ td::Result<std::unique_ptr<tonlib_api::smc_info>> TonlibWorker::loadContract(
     };
     return send_request_function(std::move(request), true);
   }
+  return loadContractAtBlock(address, *with_block, archival, std::move(session));
+}
+td::Result<tonlib_api::smc_load::ReturnType> TonlibWorker::loadContractAtBlock(
+  const std::string& address,
+  const tonlib_api::ton_blockIdExt& block,
+  std::optional<bool> archival,
+  multiclient::SessionPtr session
+) const {
   auto request = multiclient::RequestFunction<tonlib_api::withBlock>{
     .parameters = {.mode = multiclient::RequestMode::Single, .archival = archival},
     .request_creator =
       [address_ = address,
-       workchain_ = with_block->workchain_,
-       shard_ = with_block->shard_,
-       seqno_ = with_block->seqno_,
-       root_hash_ = with_block->root_hash_,
-       file_hash_ = with_block->file_hash_] {
+       workchain_ = block.workchain_,
+       shard_ = block.shard_,
+       seqno_ = block.seqno_,
+       root_hash_ = block.root_hash_,
+       file_hash_ = block.file_hash_] {
         return tonlib_api::make_object<tonlib_api::withBlock>(
           tonlib_api::make_object<tonlib_api::ton_blockIdExt>(workchain_, shard_, seqno_, root_hash_, file_hash_),
           tonlib_api::make_object<tonlib_api::smc_load>(tonlib_api::make_object<tonlib_api::accountAddress>(address_))
@@ -66,7 +74,8 @@ td::Result<std::unique_ptr<tonlib_api::ok>> TonlibWorker::forgetContract(
     .request_creator = [id]() { return tonlib_api::make_object<tonlib_api::smc_forget>(id); },
     .session = session
   };
-  return send_request_function(std::move(request), true);
+  // A handle is local to one client. An archival retry could forget an unrelated contract.
+  return send_request_function(std::move(request), false);
 }
 td::Result<RunGetMethodResult> TonlibWorker::runGetMethod_impl(
   std::int64_t smc_id,

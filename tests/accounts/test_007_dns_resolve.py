@@ -44,6 +44,15 @@ def test_removed_parameters(api_method_call, removed):
     assert response.status_code == 422, response.text
 
 
+@pytest.mark.validation
+@pytest.mark.parametrize('category', ['wallet', 'site'])
+@pytest.mark.parametrize('block', [{}, {'seqno': 12345}])
+def test_named_category_is_rejected(api_method_call, category, block):
+    response = api_method_call('dnsResolve', domain='foundation.ton', category=category, **block)
+    assert response.status_code == 422, response.text
+    assert response.json()['ok'] is False
+
+
 @pytest.mark.parametrize('domain', ['foundation.ton',
     pytest.param('telegram.t.me', marks=pytest.mark.regression)])
 def test_supported_namespaces(api_method_call, domain):

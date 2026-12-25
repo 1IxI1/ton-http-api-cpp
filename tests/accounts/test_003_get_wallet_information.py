@@ -212,4 +212,6 @@ def test_highload_wallets(api_method_call, address):
     assert data['ok'] == True
     assert data['result']['@type'] == 'ext.accounts.walletInformation'
     assert data['result']['wallet'] == False
+    assert {'balance', 'account_state', 'last_transaction_id'} <= data['result'].keys()
+    assert {'wallet_type', 'wallet_id', 'seqno', 'is_signature_allowed'}.isdisjoint(data['result'])
     return

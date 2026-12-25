@@ -106,6 +106,7 @@ set(TON_HTTP_API_CPP_SOURCE
         src/core/tonlib_worker_transactions.cpp
         src/core/tonlib_worker_send.cpp
         src/core/tonlib_worker_tokens.cpp
+        src/core/tokens.cpp
         src/core/tonlib_worker_dns.cpp
         src/core/dns.cpp
         src/handlers/blocks/GetShardBlockProofHandler.cpp
@@ -167,6 +168,18 @@ add_executable(ton-http-api-dns-tests EXCLUDE_FROM_ALL tests/dns_test.cpp src/co
 target_include_directories(ton-http-api-dns-tests PRIVATE src)
 target_link_libraries(ton-http-api-dns-tests PRIVATE smc-envelope ton_block tl_tonlib_api tdutils)
 add_test(NAME ton-http-api-dns COMMAND ton-http-api-dns-tests)
+
+# Wallet BOCs and token getter replies supplied locally.
+add_executable(ton-http-api-accounts-tests EXCLUDE_FROM_ALL
+        tests/accounts_test.cpp src/core/tokens.cpp src/utils/common.cpp
+        src/core/tlb/tokens-tlb.cpp src/schemas/v2.cpp)
+target_include_directories(ton-http-api-accounts-tests PRIVATE
+        src ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/../external/ton)
+target_link_libraries(ton-http-api-accounts-tests PRIVATE
+        userver::core userver::chaotic tonlib::multiclient-static ${PROJECT_NAME}-userver-types)
+add_dependencies(ton-http-api-accounts-tests ${PROJECT_NAME}-tlbgen ${PROJECT_NAME}-chgen)
+add_test(NAME ton-http-api-accounts COMMAND ton-http-api-accounts-tests)
+set_tests_properties(ton-http-api-accounts PROPERTIES TIMEOUT 30)
 
 # Controlled HTTP/logging tests; no running service, TON node, or userver testsuite.
 add_executable(ton-http-api-debug-request-service EXCLUDE_FROM_ALL
