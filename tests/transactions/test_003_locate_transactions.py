@@ -20,12 +20,18 @@ def test_locate_linked_transaction(api_method_call, linked_transaction, method):
     receiver, msg = linked_transaction
     result = success(api_method_call(method, source=msg["source"], destination=msg["destination"],
                                      created_lt=msg["created_lt"]))
-    transaction_id(result)
+    created_lt = int(msg["created_lt"])
+    receiver_id = transaction_id(receiver)
+    result_id = transaction_id(result)
+    assert created_lt < int(receiver_id[0])
     if method == "tryLocateSourceTx":
-        assert any(out["hash"] == msg["hash"] for out in result["out_msgs"])
+        assert int(result_id[0]) < created_lt
+        assert any(out["hash"] == msg["hash"] and int(out["created_lt"]) == created_lt
+                   for out in result["out_msgs"])
     else:
-        assert transaction_id(result) == transaction_id(receiver)
+        assert result_id == receiver_id
         assert result["in_msg"]["hash"] == msg["hash"]
+        assert int(result["in_msg"]["created_lt"]) == created_lt
 
 
 @pytest.mark.validation

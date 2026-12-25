@@ -1,4 +1,5 @@
 #include "tonlib_worker.h"
+#include "locate_transaction.hpp"
 #include "utils/common.hpp"
 
 namespace ton_http::core {
@@ -395,188 +396,20 @@ td::Result<tonlib_api::raw_getTransactionsV2::ReturnType> TonlibWorker::getTrans
 td::Result<tonlib_api::raw_getTransactionsV2::ReturnType> TonlibWorker::tryLocateTransactionByIncomingMessage(
   const std::string& source, const std::string& destination, std::int64_t created_lt, multiclient::SessionPtr session
 ) const {
-  if (session == nullptr) {
-    auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = std::nullopt};
-    TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, nullptr), "failed to get session: ");
-  } else if (!session->is_valid()) {
+  if (!session || !session->is_valid()) {
     auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = std::nullopt};
     TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, std::move(session)), "failed to get session: ");
   }
-
-  TRY_RESULT_PREFIX(src, block::StdAddress::parse(source), "failed to parse source: ");
-  TRY_RESULT_PREFIX(dest, block::StdAddress::parse(destination), "failed to parse destination: ");
-  auto workchain = dest.workchain;
-  TRY_RESULT_PREFIX(
-    shards, getShards(std::nullopt, created_lt, std::nullopt, session), "failed to get shards at create_lt: "
-  );
-  for (auto& shard : shards->shards_) {
-    auto shard_id = shard->shard_;
-    for (auto i = 0; i < 3; ++i) {
-      auto lt = created_lt + 1000000 * i;
-      TRY_RESULT_PREFIX(
-        block,
-        lookupBlock(workchain, shard_id, std::nullopt, lt, std::nullopt, session),
-        "failed to lookup block by given lt: "
-      );
-      constexpr size_t tx_count = 40;
-      TRY_RESULT_PREFIX(
-        blk_txs,
-        getBlockTransactions(
-          block->workchain_,
-          block->shard_,
-          block->seqno_,
-          tx_count,
-          block->root_hash_,
-          block->file_hash_,
-          std::nullopt,
-          "",
-          std::nullopt,
-          session
-        ),
-        "failed to get transactions for block: "
-      );
-
-      tonlib_api::object_ptr<tonlib_api::blocks_shortTxId> candidate = nullptr;
-      size_t tx_found = 0;
-      for (auto& tx : blk_txs->transactions_) {
-        auto tx_addr_str = std::to_string(block->workchain_) + ":" + td::hex_encode(tx->account_);
-        if (auto tx_addr = block::StdAddress::parse(tx_addr_str).move_as_ok();
-            dest.addr == tx_addr.addr && (candidate == nullptr || candidate->lt_ < tx->lt_)) {
-          ++tx_found;
-          candidate = std::move(tx);
-        }
-      }
-      if (candidate != nullptr) {
-        constexpr size_t min_tx_found = 10;
-        TRY_RESULT_PREFIX(
-          candidate_txs,
-          getTransactions(
-            destination,
-            candidate->lt_,
-            candidate->hash_,
-            std::max(tx_found, min_tx_found),
-            10,
-            30,
-            true,
-            std::nullopt,
-            session
-          ),
-          "failed to get candidate transactions: "
-        );
-        for (auto& candidate_tx : candidate_txs->transactions_) {
-          if (auto& in_msg = candidate_tx->in_msg_;
-              in_msg && in_msg->source_ && !in_msg->source_->account_address_.empty()) {
-            TRY_RESULT_PREFIX(
-              tx_src_addr,
-              block::StdAddress::parse(in_msg->source_->account_address_),
-              "failed to parse source address: "
-            );
-            if (src.workchain == tx_src_addr.workchain && src.addr == tx_src_addr.addr &&
-                in_msg->created_lt_ == created_lt) {
-              std::vector<tonlib_api::object_ptr<tonlib_api::raw_transaction>> tx_vec;
-              tx_vec.emplace_back(std::move(candidate_tx));
-              const std::string zero_hash = td::Bits256::zero().as_slice().str();
-              auto prev_tx = tonlib_api::make_object<tonlib_api::internal_transactionId>(0, zero_hash);
-              return tonlib_api::make_object<tonlib_api::raw_transactions>(std::move(tx_vec), std::move(prev_tx));
-            }
-          }
-        }
-      }
-    }
-  }
-  return td::Status::Error(404, "transaction was not found");
+  return locate::FindTransaction(*this, session, locate::Direction::Incoming, source, destination, created_lt);
 }
 
 td::Result<tonlib_api::raw_getTransactionsV2::ReturnType> TonlibWorker::tryLocateTransactionByOutgoingMessage(
   const std::string& source, const std::string& destination, std::int64_t created_lt, multiclient::SessionPtr session
 ) const {
-  if (session == nullptr) {
-    auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = std::nullopt};
-    TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, nullptr), "failed to get session: ");
-  } else if (!session->is_valid()) {
+  if (!session || !session->is_valid()) {
     auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = std::nullopt};
     TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, std::move(session)), "failed to get session: ");
   }
-
-  TRY_RESULT_PREFIX(src, block::StdAddress::parse(source), "failed to parse source: ");
-  TRY_RESULT_PREFIX(dest, block::StdAddress::parse(destination), "failed to parse destination: ");
-  auto workchain = src.workchain;
-  TRY_RESULT_PREFIX(
-    shards, getShards(std::nullopt, created_lt, std::nullopt, session), "failed to get shards at create_lt: "
-  );
-  for (auto& shard : shards->shards_) {
-    auto shard_id = shard->shard_;
-    TRY_RESULT_PREFIX(
-      block,
-      lookupBlock(workchain, shard_id, std::nullopt, created_lt, std::nullopt, session),
-      "failed to lookup block by given lt: "
-    );
-    constexpr size_t tx_count = 40;
-    TRY_RESULT_PREFIX(
-      blk_txs,
-      getBlockTransactions(
-        block->workchain_,
-        block->shard_,
-        block->seqno_,
-        tx_count,
-        block->root_hash_,
-        block->file_hash_,
-        std::nullopt,
-        "",
-        std::nullopt,
-        session
-      ),
-      "failed to get transactions for block: "
-    );
-
-    tonlib_api::object_ptr<tonlib_api::blocks_shortTxId> candidate = nullptr;
-    size_t tx_found = 0;
-    for (auto& tx : blk_txs->transactions_) {
-      auto tx_addr_str = std::to_string(block->workchain_) + ":" + td::hex_encode(tx->account_);
-      TRY_RESULT_PREFIX(tx_addr, block::StdAddress::parse(tx_addr_str), "failed to parse transaction address: ");
-      if (src.addr == tx_addr.addr && (candidate == nullptr || candidate->lt_ < tx->lt_)) {
-        ++tx_found;
-        candidate = std::move(tx);
-      }
-    }
-    if (candidate != nullptr) {
-      constexpr size_t min_tx_found = 10;
-      TRY_RESULT_PREFIX(
-        candidate_txs,
-        getTransactions(
-          source,
-          candidate->lt_,
-          candidate->hash_,
-          std::max(tx_found, min_tx_found),
-          10,
-          30,
-          true,
-          std::nullopt,
-          session
-        ),
-        "failed to get candidate transactions: "
-      );
-      for (auto& candidate_tx : candidate_txs->transactions_) {
-        for (auto& out_msg : candidate_tx->out_msgs_) {
-          if (out_msg && out_msg->destination_ && !out_msg->destination_->account_address_.empty()) {
-            TRY_RESULT_PREFIX(
-              tx_dest_addr,
-              block::StdAddress::parse(out_msg->destination_->account_address_),
-              "failed to parse destination address: "
-            );
-            if (dest.workchain == tx_dest_addr.workchain && dest.addr == tx_dest_addr.addr &&
-                out_msg->created_lt_ == created_lt) {
-              std::vector<tonlib_api::object_ptr<tonlib_api::raw_transaction>> tx_vec;
-              tx_vec.emplace_back(std::move(candidate_tx));
-              const std::string zero_hash = td::Bits256::zero().as_slice().str();
-              auto prev_tx = tonlib_api::make_object<tonlib_api::internal_transactionId>(0, zero_hash);
-              return tonlib_api::make_object<tonlib_api::raw_transactions>(std::move(tx_vec), std::move(prev_tx));
-            }
-          }
-        }
-      }
-    }
-  }
-  return td::Status::Error(404, "transaction was not found");
+  return locate::FindTransaction(*this, session, locate::Direction::Outgoing, source, destination, created_lt);
 }
 }  // namespace ton_http::core

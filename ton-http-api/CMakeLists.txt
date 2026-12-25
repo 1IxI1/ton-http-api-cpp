@@ -168,6 +168,12 @@ target_include_directories(ton-http-api-dns-tests PRIVATE src)
 target_link_libraries(ton-http-api-dns-tests PRIVATE smc-envelope ton_block tl_tonlib_api tdutils)
 add_test(NAME ton-http-api-dns COMMAND ton-http-api-dns-tests)
 
+# Message lookup against a deterministic tonlib worker stub.
+add_executable(ton-http-api-locate-tests EXCLUDE_FROM_ALL tests/locate_transaction_test.cpp)
+target_include_directories(ton-http-api-locate-tests PRIVATE src ${CMAKE_CURRENT_SOURCE_DIR}/../external/ton)
+target_link_libraries(ton-http-api-locate-tests PRIVATE ton_block tl_tonlib_api tdutils)
+add_test(NAME ton-http-api-locate COMMAND ton-http-api-locate-tests)
+
 # Controlled HTTP/logging tests; no running service, TON node, or userver testsuite.
 add_executable(ton-http-api-debug-request-service EXCLUDE_FROM_ALL
         tests/debug_request_service.cpp

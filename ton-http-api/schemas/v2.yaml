@@ -1507,9 +1507,8 @@ paths:
         - transactions
       summary: Try Locate Transaction
       description: >-
-        Finds a transaction by message parameters. Given a source address, destination address, and
-        message creation time (created_lt), returns the transaction that processed this message.
-        Useful for locating when a previously sent message was executed.
+        Alias for `tryLocateResultTx`. Finds the destination account's transaction that processed
+        the incoming message identified by `source`, `destination`, and `created_lt`.
       operationId: tryLocateTx_get
       parameters:
         - $ref: '#/components/parameters/sourceAddress'
@@ -1534,9 +1533,8 @@ paths:
         - rpc
       summary: Try Locate Transaction
       description: >-
-        Finds a transaction by message parameters. Given a source address, destination address, and
-        message creation time (created_lt), returns the transaction that processed this message.
-        Useful for locating when a previously sent message was executed.
+        Alias for `tryLocateResultTx`. Finds the destination account's transaction that processed
+        the incoming message identified by `source`, `destination`, and `created_lt`.
       operationId: tryLocateTx_post
       requestBody:
         content:
@@ -1564,9 +1562,8 @@ paths:
         - transactions
       summary: Try Locate Result Transaction
       description: >-
-        Finds the transaction that received a specific message. Given message parameters, returns
-        the transaction on the destination account that processed the incoming message. Use this to
-        trace message delivery across accounts.
+        Finds the transaction on the destination account that processed the incoming message.
+        Use the message's `created_lt` from the sender's `out_msgs` array.
       operationId: tryLocateResultTx_get
       parameters:
         - $ref: '#/components/parameters/sourceAddress'
@@ -1590,9 +1587,8 @@ paths:
         - rpc
       summary: Try Locate Result Transaction
       description: >-
-        Finds the transaction that received a specific message. Given message parameters, returns
-        the transaction on the destination account that processed the incoming message. Use this to
-        trace message delivery across accounts.
+        Finds the transaction on the destination account that processed the incoming message.
+        Use the message's `created_lt` from the sender's `out_msgs` array.
       operationId: tryLocateResultTx_post
       requestBody:
         content:
@@ -1619,9 +1615,8 @@ paths:
         - transactions
       summary: Try Locate Source Transaction
       description: >-
-        Finds the transaction that sent a specific message. Given message parameters, returns the
-        transaction on the source account that created this outgoing message. Useful for tracing
-        where a message originated from.
+        Finds the transaction on the source account that sent the outgoing message.
+        Use `in_msg.created_lt` from the recipient's transaction.
       operationId: tryLocateSourceTx_get
       parameters:
         - $ref: '#/components/parameters/sourceAddress'
@@ -1645,9 +1640,8 @@ paths:
         - rpc
       summary: Try Locate Source Transaction
       description: >-
-        Finds the transaction that sent a specific message. Given message parameters, returns the
-        transaction on the source account that created this outgoing message. Useful for tracing
-        where a message originated from.
+        Finds the transaction on the source account that sent the outgoing message.
+        Use `in_msg.created_lt` from the recipient's transaction.
       operationId: tryLocateSourceTx_post
       requestBody:
         content:
@@ -2205,8 +2199,9 @@ components:
       name: created_lt
       in: query
       description: >-
-        The logical time when the message was created. Available in the `created_lt` field of
-        message objects.
+        The message's creation logical time, from `out_msgs[].created_lt` on the sender or
+        `in_msg.created_lt` on the recipient. Each transaction has its own `transaction_id.lt`;
+        using either transaction's LT here can result in a 404.
       required: true
       schema:
         type: string
@@ -2683,8 +2678,9 @@ components:
           $ref: '#/components/schemas/TonAddr'
         created_lt:
           description: >-
-            Logical time when this message was created. Use with source and destination to uniquely
-            identify a message.
+            The message's creation logical time, from `out_msgs[].created_lt` on the sender or
+            `in_msg.created_lt` on the recipient. Each transaction has its own `transaction_id.lt`;
+            using either transaction's LT here can result in a 404.
           oneOf:
             - type: string
             - type: integer
