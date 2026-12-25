@@ -1,6 +1,7 @@
 #pragma once
 #include "tonlib-multiclient/multi_client.h"
 #include "tonlib-multiclient/request.h"
+#include "runmethod.h"
 #include "types.hpp"
 #include "userver/engine/future.hpp"
 
@@ -183,12 +184,11 @@ public:
     std::int64_t id, std::optional<bool> archival = std::nullopt, multiclient::SessionPtr session = nullptr
   ) const;
 
-  using StackBuilder = std::function<std::vector<tonlib_api::object_ptr<tonlib_api::tvm_StackEntry>>()>;
-
   [[nodiscard]] td::Result<RunGetMethodResult> runGetMethod(
     const std::string& address,
     const std::string& method_name,
-    StackBuilder stack_builder,
+    std::shared_ptr<runmethod::Stack> stack,
+    runmethod::Format format,
     std::optional<std::int32_t> seqno = std::nullopt,
     std::optional<bool> archival = std::nullopt,
     multiclient::SessionPtr session = nullptr
@@ -237,14 +237,6 @@ private:
     const std::string& from_transaction_hash,
     size_t count,
     bool try_decode_messages,
-    std::optional<bool> archival = std::nullopt,
-    multiclient::SessionPtr session = nullptr
-  ) const;
-
-  [[nodiscard]] td::Result<RunGetMethodResult> runGetMethod_impl(
-    std::int64_t smc_id,
-    const std::string& method_name,
-    StackBuilder stack_builder,
     std::optional<bool> archival = std::nullopt,
     multiclient::SessionPtr session = nullptr
   ) const;

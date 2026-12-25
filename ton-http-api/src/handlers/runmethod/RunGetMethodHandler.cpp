@@ -1,8 +1,9 @@
 #include "RunGetMethodHandler.h"
 
-#include <boost/lexical_cast.hpp>
+#include <queue>
+#include <utility>
 
-#include "converters/convert.hpp"
+#include "converters/runmethod.hpp"
 
 ton_http::handlers::RunGetMethodHandler::RunGetMethodHandler(
   const userver::components::ComponentConfig& config, const userver::components::ComponentContext& context
@@ -25,29 +26,21 @@ td::Result<ton_http::schemas::v2::RunGetMethodResult> ton_http::handlers::RunGet
     std::get<std::string>(request.method) :
     std::to_string(std::get<std::int32_t>(request.method));
 
-  try {
-    converters::LegacyTvmStackParse(request.stack);
-  } catch (const utils::TonlibException& e) {
-    return td::Status::Error(e.code(), e.message());
-  } catch (const std::exception& e) {
-    return td::Status::Error(400, std::string{e.what()});
-  }
-  core::TonlibWorker::StackBuilder stack_builder = [&] {
-    return converters::LegacyTvmStackParse(request.stack);
-  };
+  TRY_RESULT(stack, converters::PrepareStack(request.stack, converters::LegacyTvmStackParse));
   TRY_RESULT(
     result,
     tonlib_component_.DoRequest(
       &core::TonlibWorker::runGetMethod,
       request.address.GetUnderlying(),
       method,
-      stack_builder,
+      std::move(stack),
+      core::runmethod::Format::Legacy,
       request.seqno,
       std::nullopt,
       session
     )
   );
-  auto result_object = converters::Convert(result);
+  auto result_object = converters::Convert(result, request.preserve_slice_type);
   if (!checkStackDepth(result_object.stack)) {
     return td::Status::Error(533, "Result stack depth >= " + std::to_string(max_stack_entry_depth_));
   }

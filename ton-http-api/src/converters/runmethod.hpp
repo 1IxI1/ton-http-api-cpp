@@ -1,14 +1,24 @@
 #pragma once
 #include <cstddef>
 #include <cstring>
+#include <memory>
 #include <optional>
-#include <queue>
 #include <string>
 #include <utility>
+#include <variant>
+#include <vector>
+
+#include <userver/logging/log.hpp>
 
 #include "auto/tl/tonlib_api.h"
+#include "common.hpp"
+#include "core/runmethod.h"
 #include "schemas/v2.hpp"
+#include "td/utils/base64.h"
 #include "userver/utils/box.hpp"
+#include "utils/exceptions.hpp"
+#include "vm/boc.h"
+#include "vm/cells/CellSlice.h"
 
 namespace ton_http::converters {
 
@@ -24,6 +34,8 @@ To Convert(const tonlib_api::object_ptr<tonlib_api::tvm_StackEntry>&) {
   throw std::logic_error("Not implemented");
 }
 
+inline std::vector<schemas::v2::RunGetMethodStdResult::StackA> ConvertStack(const core::runmethod::Stack& stack);
+
 template <>
 inline schemas::v2::RunGetMethodStdResult::StackA Convert<schemas::v2::RunGetMethodStdResult::StackA>(
   const tonlib_api::object_ptr<tonlib_api::tvm_StackEntry>& value
@@ -35,35 +47,27 @@ inline schemas::v2::RunGetMethodStdResult::StackA Convert<schemas::v2::RunGetMet
       [&](const tonlib_api::tvm_stackEntryNumber& val) {
         schemas::v2::TvmStackEntryNumber res;
         res.number.number = types::int256{val.number_->number_};
-        result = res;
+        result = std::move(res);
       },
       [&](const tonlib_api::tvm_stackEntrySlice& val) {
         schemas::v2::TvmStackEntrySlice res;
         res.slice.bytes = types::bytes{val.slice_->bytes_};
-        result = res;
+        result = std::move(res);
       },
       [&](const tonlib_api::tvm_stackEntryCell& val) {
         schemas::v2::TvmStackEntryCell res;
         res.cell.bytes = types::bytes{val.cell_->bytes_};
-        result = res;
+        result = std::move(res);
       },
       [&](const tonlib_api::tvm_stackEntryTuple& val) {
         schemas::v2::TvmStackEntryTuple res;
-        res.tuple.elements.reserve(val.tuple_->elements_.size());
-        for (const auto& entry : val.tuple_->elements_) {
-          auto entry_res = Convert<schemas::v2::RunGetMethodStdResult::StackA>(entry);
-          std::visit([&](const auto& v) { res.tuple.elements.emplace_back(std::move(v)); }, entry_res);
-        }
-        result = res;
+        res.tuple.elements = ConvertStack(val.tuple_->elements_);
+        result = std::move(res);
       },
       [&](const tonlib_api::tvm_stackEntryList& val) {
         schemas::v2::TvmStackEntryList res;
-        res.list.elements.reserve(val.list_->elements_.size());
-        for (const auto& entry : val.list_->elements_) {
-          auto entry_res = Convert<schemas::v2::RunGetMethodStdResult::StackA>(entry);
-          std::visit([&](const auto& v) { res.list.elements.emplace_back(std::move(v)); }, entry_res);
-        }
-        result = res;
+        res.list.elements = ConvertStack(val.list_->elements_);
+        result = std::move(res);
       },
       [&](const auto&) {
         LOG_ERROR() << "Unsupported stack entry type: " << value->get_id();
@@ -74,16 +78,22 @@ inline schemas::v2::RunGetMethodStdResult::StackA Convert<schemas::v2::RunGetMet
   return result;
 }
 
+inline std::vector<schemas::v2::RunGetMethodStdResult::StackA> ConvertStack(const core::runmethod::Stack& stack) {
+  std::vector<schemas::v2::RunGetMethodStdResult::StackA> result;
+  result.reserve(stack.size());
+  for (const auto& entry : stack) {
+    result.emplace_back(Convert<schemas::v2::RunGetMethodStdResult::StackA>(entry));
+  }
+  return result;
+}
+
 template <>
 inline schemas::v2::RunGetMethodStdResult Convert<schemas::v2::RunGetMethodStdResult>(
   const tonlib_api::object_ptr<tonlib_api::smc_runResult>& value
 ) {
   schemas::v2::RunGetMethodStdResult result;
   result.gas_used = value->gas_used_;
-  for (const auto& entry : value->stack_) {
-    auto entry_res = Convert<schemas::v2::RunGetMethodStdResult::StackA>(entry);
-    std::visit([&](const auto& v) { result.stack.push_back(v); }, entry_res);
-  }
+  result.stack = ConvertStack(value->stack_);
   result.exit_code = value->exit_code_;
   return result;
 }
@@ -93,6 +103,10 @@ template <class... Ts>
 struct overloads : Ts... {
   using Ts::operator()...;
 };
+
+inline core::runmethod::Stack TvmStackParse(
+  const std::vector<schemas::v2::RunGetMethodStdRequest::StackA>& value
+);
 
 inline tonlib_api::object_ptr<tonlib_api::tvm_StackEntry> TvmStackEntryParse(
   const schemas::v2::RunGetMethodStdRequest::StackA& value
@@ -119,23 +133,13 @@ inline tonlib_api::object_ptr<tonlib_api::tvm_StackEntry> TvmStackEntryParse(
         );
       },
       [&](const userver::utils::Box<schemas::v2::TvmStackEntryTuple>& entry) {
-        std::vector<tonlib_api::object_ptr<tonlib_api::tvm_StackEntry>> stack;
-        stack.reserve(entry->tuple.elements.size());
-        for (const auto& item : entry->tuple.elements) {
-          stack.emplace_back(TvmStackEntryParse(item));
-        }
         result = tonlib_api::make_object<tonlib_api::tvm_stackEntryTuple>(
-          tonlib_api::make_object<tonlib_api::tvm_tuple>(std::move(stack))
+          tonlib_api::make_object<tonlib_api::tvm_tuple>(TvmStackParse(entry->tuple.elements))
         );
       },
       [&](const userver::utils::Box<schemas::v2::TvmStackEntryList>& entry) {
-        std::vector<tonlib_api::object_ptr<tonlib_api::tvm_StackEntry>> stack;
-        stack.reserve(entry->list.elements.size());
-        for (const auto& it : entry->list.elements) {
-          stack.emplace_back(TvmStackEntryParse(it));
-        }
         result = tonlib_api::make_object<tonlib_api::tvm_stackEntryList>(
-          tonlib_api::make_object<tonlib_api::tvm_list>(std::move(stack))
+          tonlib_api::make_object<tonlib_api::tvm_list>(TvmStackParse(entry->list.elements))
         );
       },
       [&](const auto&) {
@@ -147,10 +151,10 @@ inline tonlib_api::object_ptr<tonlib_api::tvm_StackEntry> TvmStackEntryParse(
   return result;
 }
 
-inline std::vector<tonlib_api::object_ptr<tonlib_api::tvm_StackEntry>> TvmStackParse(
+inline core::runmethod::Stack TvmStackParse(
   const std::vector<schemas::v2::RunGetMethodStdRequest::StackA>& value
 ) {
-  std::vector<tonlib_api::object_ptr<tonlib_api::tvm_StackEntry>> result;
+  core::runmethod::Stack result;
   result.reserve(value.size());
   for (const auto& item : value) {
     result.emplace_back(TvmStackEntryParse(item));
@@ -161,9 +165,8 @@ inline std::vector<tonlib_api::object_ptr<tonlib_api::tvm_StackEntry>> TvmStackP
 inline tonlib_api::object_ptr<tonlib_api::tvm_StackEntry> LegacyTvmStackEntryParse(
   const schemas::v2::LegacyStackEntry& value
 ) {
-  tonlib_api::object_ptr<tonlib_api::tvm_StackEntry> result;
   if (value.size() != 2) {
-      throw utils::TonlibException{std::string{"Expected 2 elements in stack entry, got: "} + std::to_string(value.size()), 422};
+    throw utils::TonlibException{"Expected 2 elements in stack entry, got: " + std::to_string(value.size()), 422};
   }
   if (!std::holds_alternative<std::string>(value[0])) {
     throw utils::TonlibException{"Expected string as first element in stack entry", 422};
@@ -190,7 +193,7 @@ inline tonlib_api::object_ptr<tonlib_api::tvm_StackEntry> LegacyTvmStackEntryPar
   }
   if (type == "tvm.Cell") {
     if (std::holds_alternative<std::string>(entry_variant)) {
-      auto entry = std::get<std::string>(entry_variant);
+      const auto& entry = std::get<std::string>(entry_variant);
       if (entry.empty()) {
         throw utils::TonlibException{"Empty tvm.Cell", 422};
       }
@@ -206,7 +209,7 @@ inline tonlib_api::object_ptr<tonlib_api::tvm_StackEntry> LegacyTvmStackEntryPar
   }
   if (type == "cell") {
     if (std::holds_alternative<schemas::v2::LegacyStackEntryCell>(entry_variant)) {
-      auto entry = std::get<schemas::v2::LegacyStackEntryCell>(entry_variant);
+      const auto& entry = std::get<schemas::v2::LegacyStackEntryCell>(entry_variant);
       if (entry.bytes.empty()) {
         throw utils::TonlibException{"Empty cell", 422};
       }
@@ -218,7 +221,7 @@ inline tonlib_api::object_ptr<tonlib_api::tvm_StackEntry> LegacyTvmStackEntryPar
   }
   if (type == "tvm.Slice") {
     if (std::holds_alternative<std::string>(entry_variant)) {
-      auto entry = std::get<std::string>(entry_variant);
+      const auto& entry = std::get<std::string>(entry_variant);
       if (entry.empty()) {
         throw utils::TonlibException{"Empty tvm.Slice", 422};
       }
@@ -235,7 +238,7 @@ inline tonlib_api::object_ptr<tonlib_api::tvm_StackEntry> LegacyTvmStackEntryPar
   }
   if (type == "slice") {
     if (std::holds_alternative<schemas::v2::LegacyStackEntryCell>(entry_variant)) {
-      auto entry = std::get<schemas::v2::LegacyStackEntryCell>(entry_variant);
+      const auto& entry = std::get<schemas::v2::LegacyStackEntryCell>(entry_variant);
       if (entry.bytes.empty()) {
         throw utils::TonlibException{"Empty slice", 422};
       }
@@ -247,17 +250,19 @@ inline tonlib_api::object_ptr<tonlib_api::tvm_StackEntry> LegacyTvmStackEntryPar
   }
   if (type == "tuple" || type == "tvm.Tuple") {
     if (std::holds_alternative<userver::utils::Box<schemas::v2::TvmTuple>>(entry_variant)) {
-      userver::utils::Box<schemas::v2::TvmStackEntryTuple> entry_tuple;
-      entry_tuple->tuple = *std::get<userver::utils::Box<schemas::v2::TvmTuple>>(entry_variant);
-      return TvmStackEntryParse(entry_tuple);
+      const auto& tuple = std::get<userver::utils::Box<schemas::v2::TvmTuple>>(entry_variant);
+      return tonlib_api::make_object<tonlib_api::tvm_stackEntryTuple>(
+        tonlib_api::make_object<tonlib_api::tvm_tuple>(TvmStackParse(tuple->elements))
+      );
     }
     throw utils::TonlibException{"Invalid tvm.Tuple, valid tvm_stackEntryTuple expected", 422};
   }
   if (type == "list" || type == "tvm.List") {
     if (std::holds_alternative<userver::utils::Box<schemas::v2::TvmList>>(entry_variant)) {
-      userver::utils::Box<schemas::v2::TvmStackEntryList> entry_list;
-      entry_list->list = *std::get<userver::utils::Box<schemas::v2::TvmList>>(entry_variant);
-      return TvmStackEntryParse(entry_list);
+      const auto& list = std::get<userver::utils::Box<schemas::v2::TvmList>>(entry_variant);
+      return tonlib_api::make_object<tonlib_api::tvm_stackEntryList>(
+        tonlib_api::make_object<tonlib_api::tvm_list>(TvmStackParse(list->elements))
+      );
     }
     throw utils::TonlibException{"Invalid tvm.List, valid tvm_stackEntryList expected", 422};
   }
@@ -265,15 +270,24 @@ inline tonlib_api::object_ptr<tonlib_api::tvm_StackEntry> LegacyTvmStackEntryPar
   throw utils::TonlibException{"Unsupported stack entry type: " + type, 542};
 }
 
-inline std::vector<tonlib_api::object_ptr<tonlib_api::tvm_StackEntry>> LegacyTvmStackParse(
-  const std::vector<schemas::v2::LegacyStackEntry>& value
-) {
-  std::vector<tonlib_api::object_ptr<tonlib_api::tvm_StackEntry>> result;
+inline core::runmethod::Stack LegacyTvmStackParse(const std::vector<schemas::v2::LegacyStackEntry>& value) {
+  core::runmethod::Stack result;
   result.reserve(value.size());
   for (const auto& item : value) {
     result.emplace_back(LegacyTvmStackEntryParse(item));
   }
   return result;
+}
+
+template <typename Entries, typename Parser>
+td::Result<std::shared_ptr<core::runmethod::Stack>> PrepareStack(const Entries& entries, Parser parse) {
+  try {
+    return std::make_shared<core::runmethod::Stack>(parse(entries));
+  } catch (const utils::TonlibException& e) {
+    return td::Status::Error(e.code(), e.message());
+  } catch (const std::exception& e) {
+    return td::Status::Error(400, std::string{e.what()});
+  }
 }
 
 struct LegacyCellSerializationBudget final {
@@ -313,7 +327,7 @@ inline std::optional<schemas::v2::LegacyTvmCell> SerializeCell(
   cell_data.resize(size);
   std::memcpy(cell_data.data(), ls.data_cell->get_data(), size);
 
-  result.data.b64 = types::bytes{cell_data};
+  result.data.b64 = types::bytes{std::move(cell_data)};
   result.data.len = ls.data_cell->get_bits();
   result.special = ls.data_cell->is_special();
   while (cs.have_refs(1)) {
@@ -330,9 +344,23 @@ inline std::optional<schemas::v2::LegacyTvmCell> SerializeCell(
 }
 
 inline schemas::v2::LegacyStackEntry ConvertLegacyStackEntry(
-  const tonlib_api::object_ptr<tonlib_api::tvm_StackEntry>& value, LegacyCellSerializationBudget& cell_budget
+  const tonlib_api::object_ptr<tonlib_api::tvm_StackEntry>& value,
+  LegacyCellSerializationBudget& cell_budget,
+  bool preserve_slice_type = false
 ) {
   schemas::v2::LegacyStackEntry result;
+  result.reserve(2);
+  const auto append_cell = [&](const char* type, const std::string& bytes) {
+    schemas::v2::LegacyStackEntryCell res;
+    res.bytes = types::bytes{bytes};
+    auto r_cell = vm::std_boc_deserialize(bytes);
+    if (r_cell.is_error()) {
+      throw utils::TonlibException{r_cell.move_as_error().message().str(), 500};
+    }
+    res.object = SerializeCell(r_cell.move_as_ok(), cell_budget);
+    result.emplace_back(type);
+    result.emplace_back(std::move(res));
+  };
   ton::tonlib_api::downcast_call(
     *value.get(),
     td::overloaded(
@@ -344,49 +372,23 @@ inline schemas::v2::LegacyStackEntry ConvertLegacyStackEntry(
         } else {
           number = "0x" + number;
         }
-        result.push_back(number);
+        result.emplace_back(std::move(number));
       },
       [&](const tonlib_api::tvm_stackEntrySlice& val) {
-        schemas::v2::LegacyStackEntryCell res;
-        res.bytes = types::bytes{val.slice_->bytes_};
-        auto r_cell = vm::std_boc_deserialize(val.slice_->bytes_);
-        if (r_cell.is_error()) {
-          throw utils::TonlibException{r_cell.move_as_error().message().str(), 500};
-        }
-        res.object = SerializeCell(r_cell.move_as_ok(), cell_budget);
-        result.push_back("cell");
-        result.push_back(res);
+        append_cell(preserve_slice_type ? "slice" : "cell", val.slice_->bytes_);
       },
-      [&](const tonlib_api::tvm_stackEntryCell& val) {
-        schemas::v2::LegacyStackEntryCell res;
-        res.bytes = types::bytes{val.cell_->bytes_};
-        auto r_cell = vm::std_boc_deserialize(val.cell_->bytes_);
-        if (r_cell.is_error()) {
-          throw utils::TonlibException{r_cell.move_as_error().message().str(), 500};
-        }
-        res.object = SerializeCell(r_cell.move_as_ok(), cell_budget);
-        result.push_back("cell");
-        result.push_back(res);
-      },
+      [&](const tonlib_api::tvm_stackEntryCell& val) { append_cell("cell", val.cell_->bytes_); },
       [&](const tonlib_api::tvm_stackEntryTuple& val) {
-        schemas::v2::TvmStackEntryTuple res;
-        res.tuple.elements.reserve(val.tuple_->elements_.size());
-        for (const auto& entry : val.tuple_->elements_) {
-          auto entry_res = Convert<schemas::v2::RunGetMethodStdResult::StackA>(entry);
-          std::visit([&](const auto& v) { res.tuple.elements.emplace_back(std::move(v)); }, entry_res);
-        }
+        schemas::v2::TvmTuple tuple;
+        tuple.elements = ConvertStack(val.tuple_->elements_);
         result.push_back("tuple");
-        result.push_back(res.tuple);
+        result.emplace_back(std::move(tuple));
       },
       [&](const tonlib_api::tvm_stackEntryList& val) {
-        schemas::v2::TvmStackEntryList res;
-        res.list.elements.reserve(val.list_->elements_.size());
-        for (const auto& entry : val.list_->elements_) {
-          auto entry_res = Convert<schemas::v2::RunGetMethodStdResult::StackA>(entry);
-          std::visit([&](const auto& v) { res.list.elements.emplace_back(std::move(v)); }, entry_res);
-        }
+        schemas::v2::TvmList list;
+        list.elements = ConvertStack(val.list_->elements_);
         result.push_back("list");
-        result.push_back(res.list);
+        result.emplace_back(std::move(list));
       },
       [&](const auto&) {
         LOG_ERROR() << "Unsupported stack entry type: " << value->get_id();
@@ -406,12 +408,13 @@ inline schemas::v2::LegacyStackEntry Convert<schemas::v2::LegacyStackEntry>(
   return ConvertLegacyStackEntry(value, cell_budget);
 }
 
-inline schemas::v2::RunGetMethodResult Convert(const core::RunGetMethodResult& value) {
+inline schemas::v2::RunGetMethodResult Convert(const core::RunGetMethodResult& value, bool preserve_slice_type) {
   schemas::v2::RunGetMethodResult result;
   LegacyCellSerializationBudget cell_budget;
   result.gas_used = value.result->gas_used_;
+  result.stack.reserve(value.result->stack_.size());
   for (const auto& entry : value.result->stack_) {
-    result.stack.emplace_back(ConvertLegacyStackEntry(entry, cell_budget));
+    result.stack.emplace_back(ConvertLegacyStackEntry(entry, cell_budget, preserve_slice_type));
   }
   result.exit_code = value.result->exit_code_;
   result.block_id = Convert(value.state->block_id_);

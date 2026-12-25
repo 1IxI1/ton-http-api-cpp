@@ -68,51 +68,32 @@ td::Result<std::unique_ptr<tonlib_api::ok>> TonlibWorker::forgetContract(
   };
   return send_request_function(std::move(request), true);
 }
-td::Result<RunGetMethodResult> TonlibWorker::runGetMethod_impl(
-  std::int64_t smc_id,
-  const std::string& method_name,
-  StackBuilder stack_builder,
-  std::optional<bool> archival,
-  multiclient::SessionPtr session
-) const {
-  auto request = multiclient::RequestFunction<tonlib_api::smc_runGetMethod>{
-    .parameters = {.mode = multiclient::RequestMode::Single, .archival = archival},
-    .request_creator =
-      [id_ = smc_id, method_name_ = method_name, stack_builder] {
-        auto method_int = td::string_to_int256(method_name_);
-        auto stack = stack_builder();
-        if (method_int.is_null()) {
-          return tonlib_api::make_object<tonlib_api::smc_runGetMethod>(
-            id_, tonlib_api::make_object<tonlib_api::smc_methodIdName>(method_name_), std::move(stack)
-          );
-        }
-        return tonlib_api::make_object<tonlib_api::smc_runGetMethod>(
-          id_, tonlib_api::make_object<tonlib_api::smc_methodIdNumber>(method_int->to_long()), std::move(stack)
-        );
-      },
-    .session = session
-  };
-  TRY_RESULT(runmethod_result, send_request_function(std::move(request), false));
-  auto state_request = multiclient::RequestFunction<tonlib_api::smc_getRawFullAccountState>{
-    .parameters = {.mode = multiclient::RequestMode::Single, .archival = archival},
-    .request_creator = [id_ = smc_id] { return tonlib_api::make_object<tonlib_api::smc_getRawFullAccountState>(id_); },
-    .session = session
-  };
-  TRY_RESULT(state_result, send_request_function(std::move(state_request), false));
-  return RunGetMethodResult{std::move(runmethod_result), std::move(state_result)};
-}
 td::Result<RunGetMethodResult> TonlibWorker::runGetMethod(
   const std::string& address,
   const std::string& method_name,
-  StackBuilder stack_builder,
+  std::shared_ptr<runmethod::Stack> stack,
+  runmethod::Format format,
   std::optional<std::int32_t> seqno,
   std::optional<bool> archival,
   multiclient::SessionPtr session
 ) const {
-  TRY_RESULT(smc_info, loadContract(address, seqno, archival, session));
-  auto&& run_method_result = runGetMethod_impl(smc_info->id_, method_name, stack_builder, archival, session);
-
-  TRY_STATUS(forgetContract(smc_info->id_, archival, session));
-  return std::move(run_method_result);
+  if (!session) {
+    auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = archival};
+    TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, nullptr), "Failed to get session: ");
+  } else if (session->active_workers().size() > 1) {
+    return td::Status::Error(500, "Get method requires a single tonlib worker");
+  }
+  return runmethod::Execute(
+    method_name,
+    std::move(stack),
+    format,
+    [&] { return loadContract(address, seqno, archival, session); },
+    [&](auto request) {
+      request.parameters.archival = archival;
+      request.session = session;
+      return send_request_function(std::move(request), false);
+    },
+    [&](std::int64_t id) { return forgetContract(id, archival, session); }
+  );
 }
 }  // namespace ton_http::core

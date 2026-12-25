@@ -1,8 +1,9 @@
 #include "RunGetMethodStdHandler.h"
 
-#include <boost/lexical_cast.hpp>
+#include <queue>
+#include <utility>
 
-#include "converters/convert.hpp"
+#include "converters/runmethod.hpp"
 
 ton_http::handlers::RunGetMethodStdHandler::RunGetMethodStdHandler(
   const userver::components::ComponentConfig& config, const userver::components::ComponentContext& context
@@ -25,23 +26,15 @@ ton_http::handlers::RunGetMethodStdHandler::HandleRequestTonlibThrow(
   auto method = std::holds_alternative<std::string>(request.method) ?
     std::get<std::string>(request.method) :
     std::to_string(std::get<std::int32_t>(request.method));
-  try {
-    converters::TvmStackParse(request.stack);
-  } catch (const utils::TonlibException& e) {
-    return td::Status::Error(e.code(), e.message());
-  } catch (const std::exception& e) {
-    return td::Status::Error(400, std::string{e.what()});
-  }
-  core::TonlibWorker::StackBuilder stack_builder = [&] {
-    return converters::TvmStackParse(request.stack);
-  };
+  TRY_RESULT(stack, converters::PrepareStack(request.stack, converters::TvmStackParse));
   TRY_RESULT(
     result,
     tonlib_component_.DoRequest(
       &core::TonlibWorker::runGetMethod,
       request.address.GetUnderlying(),
       method,
-      stack_builder,
+      std::move(stack),
+      core::runmethod::Format::Std,
       request.seqno,
       std::nullopt,
       session

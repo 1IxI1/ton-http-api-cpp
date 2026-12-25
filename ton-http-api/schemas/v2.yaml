@@ -1868,7 +1868,9 @@ paths:
         Executes a read-only method on a smart contract. Get methods query contract state without
         sending a transaction. Common methods include `seqno` (wallet sequence number),
         `get_wallet_data` (wallet info), and `get_jetton_data` (token info). Method arguments are
-        provided in the `stack` array.
+        provided in the `stack` array. The legacy response labels both top-level cells and slices
+        as `cell` unless `preserve_slice_type` is true. When passing values to another get method,
+        use `runGetMethodStd` for typed stack entries or enable `preserve_slice_type` here.
       operationId: runGetMethod_post
       requestBody:
         content:
@@ -1879,11 +1881,11 @@ paths:
       responses:
         200:
           description: >-
-            Returns the TVM stack output and exit code from executing the specified get method.
+            Returns legacy stack pairs, gas used, exit code, block and last transaction identifiers.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TonlibResponse'
+                $ref: '#/components/schemas/RunGetMethodResponse'
         default:
           $ref: '#/components/responses/default'
       security:
@@ -1897,9 +1899,9 @@ paths:
       summary: Run Get Method Std
       description: >-
         Executes a read-only method on a smart contract using typed stack entries. Input and output
-        stack entries use explicit types (`TvmStackEntryNumber`, `TvmStackEntryCell`, etc.) for
-        structured input/output handling. Common methods: `seqno` (wallet sequence number),
-        `get_wallet_data` (wallet info), `get_jetton_data` (token info).
+        stack entries distinguish `tvm.stackEntrySlice` from `tvm.stackEntryCell` even for identical
+        bytes. For example, pass the owner slice returned by `get_wallet_data` directly as a stack
+        entry to `get_wallet_address`.
       operationId: runGetMethodStd_post
       requestBody:
         content:
@@ -1914,7 +1916,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TonlibResponse'
+                $ref: '#/components/schemas/RunGetMethodStdResponse'
         default:
           $ref: '#/components/responses/default'
       security:
@@ -4429,8 +4431,6 @@ components:
         - $ref: '#/components/schemas/QueryFees'
         - $ref: '#/components/schemas/ExtMessageInfo'
         - $ref: '#/components/schemas/ResultOk'
-        - $ref: '#/components/schemas/RunGetMethodStdResult'
-        - $ref: '#/components/schemas/RunGetMethodResult'
         - $ref: '#/components/schemas/TvmCell'
       discriminator:
         propertyName: '@type'
@@ -4465,8 +4465,6 @@ components:
           'smc.libraryResult': '#/components/schemas/LibraryResult'
           'raw.extMessageInfo': '#/components/schemas/ExtMessageInfo'
           'ok': '#/components/schemas/ResultOk'
-          'smc.runResult': '#/components/schemas/RunGetMethodStdResult'
-          'ext.runResult': '#/components/schemas/RunGetMethodResult'
           'tvm.cell': '#/components/schemas/TvmCell'
     TonlibResponse:
       type: object
@@ -4491,6 +4489,9 @@ components:
           oneOf:
             - type: string
             - $ref: '#/components/schemas/AccountStateEnum'
+            # JSON-RPC can return either stack format with the same smc.runResult tag.
+            - $ref: '#/components/schemas/RunGetMethodResult'
+            - $ref: '#/components/schemas/RunGetMethodStdResult'
             - $ref: '#/components/schemas/TonlibObject'
             - type: array
               items:
@@ -5803,6 +5804,21 @@ components:
             Masterchain block sequence number. Run the get method against the contract state at this
             specific block height. If omitted, uses the current state.
           type: integer
+    RunGetMethodStdResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - ok
+        - result
+        - '@extra'
+      properties:
+        ok:
+          type: boolean
+          default: true
+        result:
+          $ref: '#/components/schemas/RunGetMethodStdResult'
+        '@extra':
+          type: string
     RunGetMethodStdResult:
       description: >-
         Result of executing a smart contract get method. Contains the TVM exit code (0 or 1 means
@@ -5951,8 +5967,9 @@ components:
               format: int32
         stack:
           description: >-
-            Input arguments as a TVM stack. Each entry is a two-element array: `[type, value]` where
-            type is `"num"` (decimal string), `"cell"` (base64 BoC), or `"slice"` (base64 BoC).
+            Input arguments as `[type, value]` pairs. Use `["num", "42"]` for integers,
+            `["cell", {"bytes": "<base64 BoC>"}]` or `["slice", {"bytes": "<base64 BoC>"}]` for
+            cells and slices. The `tvm.Cell` and `tvm.Slice` tags take a base64 BoC string directly.
           type: array
           items:
             $ref: '#/components/schemas/LegacyStackEntry'
@@ -5962,6 +5979,28 @@ components:
             specific block height. If omitted, uses the current state.
           type: integer
           format: int32
+        preserve_slice_type:
+          description: >-
+            Return top-level slices as `["slice", {"bytes": "...", ...}]` so they can be passed
+            back as slices. By default the legacy response labels them `cell`. Cells always keep
+            the `cell` tag. Tuple and list elements always use typed stack entries.
+          type: boolean
+          default: false
+    RunGetMethodResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - ok
+        - result
+        - '@extra'
+      properties:
+        ok:
+          type: boolean
+          default: true
+        result:
+          $ref: '#/components/schemas/RunGetMethodResult'
+        '@extra':
+          type: string
     RunGetMethodResult:
       description: >-
         Result of executing a smart contract get method. Contains the TVM exit code (0 or 1 means
@@ -5989,6 +6028,9 @@ components:
           type: integer
           format: int64
         stack:
+          description: >-
+            Output pairs such as `["num", "0x2a"]`. Top-level slices use the `cell` tag unless
+            `preserve_slice_type` was enabled in the request.
           type: array
           items:
             $ref: '#/components/schemas/LegacyStackEntry'

@@ -168,6 +168,15 @@ target_include_directories(ton-http-api-dns-tests PRIVATE src)
 target_link_libraries(ton-http-api-dns-tests PRIVATE smc-envelope ton_block tl_tonlib_api tdutils)
 add_test(NAME ton-http-api-dns COMMAND ton-http-api-dns-tests)
 
+# Exercise get-method dispatch and the generated response schemas without a lite server.
+add_executable(ton-http-api-runmethod-tests EXCLUDE_FROM_ALL tests/runmethod_test.cpp src/schemas/v2.cpp)
+target_include_directories(ton-http-api-runmethod-tests PRIVATE
+        src ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/../external/ton)
+target_link_libraries(ton-http-api-runmethod-tests PRIVATE
+        userver::core userver::chaotic ${PROJECT_NAME}-userver-types tl_tonlib_api ton_block ton_crypto tdutils)
+add_dependencies(ton-http-api-runmethod-tests ${PROJECT_NAME}-chgen)
+add_test(NAME ton-http-api-runmethod COMMAND ton-http-api-runmethod-tests)
+
 # Controlled HTTP/logging tests; no running service, TON node, or userver testsuite.
 add_executable(ton-http-api-debug-request-service EXCLUDE_FROM_ALL
         tests/debug_request_service.cpp
