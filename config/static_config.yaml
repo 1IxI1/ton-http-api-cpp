@@ -300,16 +300,20 @@ components_manager:
       path: /api/v2/getTransactions
       method: GET,POST
       cache_enabled: true
-      cache_size: 1024
+      cache_size: 768
       cache_ways: 16
       cache_ttl: 1s
+      history_cache_size: 256
+      history_cache_ttl: 300s
     handler-GetTransactionsStd:
       path: /api/v2/getTransactionsStd
       method: GET,POST
       cache_enabled: true
-      cache_size: 1024
+      cache_size: 768
       cache_ways: 16
       cache_ttl: 1s
+      history_cache_size: 256
+      history_cache_ttl: 300s
     handler-TryLocateResultTx:
       path: /api/v2/tryLocateResultTx
       method: GET,POST

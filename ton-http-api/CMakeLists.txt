@@ -168,6 +168,12 @@ target_include_directories(ton-http-api-dns-tests PRIVATE src)
 target_link_libraries(ton-http-api-dns-tests PRIVATE smc-envelope ton_block tl_tonlib_api tdutils)
 add_test(NAME ton-http-api-dns COMMAND ton-http-api-dns-tests)
 
+add_executable(ton-http-api-transaction-history-tests EXCLUDE_FROM_ALL tests/transaction_history_test.cpp)
+add_dependencies(ton-http-api-transaction-history-tests tl_generate_common)
+target_include_directories(ton-http-api-transaction-history-tests PRIVATE src)
+target_link_libraries(ton-http-api-transaction-history-tests PRIVATE tl_tonlib_api tdutils)
+add_test(NAME ton-http-api-transaction-history COMMAND ton-http-api-transaction-history-tests)
+
 # Controlled HTTP/logging tests; no running service, TON node, or userver testsuite.
 add_executable(ton-http-api-debug-request-service EXCLUDE_FROM_ALL
         tests/debug_request_service.cpp

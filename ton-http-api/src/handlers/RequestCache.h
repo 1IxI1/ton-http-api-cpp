@@ -54,10 +54,24 @@ public:
 
   RequestCache(
     const userver::components::ComponentConfig& config, const userver::components::ComponentContext& context
+  ) :
+      RequestCache(
+        config,
+        context,
+        config["cache_size"].As<std::size_t>(10000),
+        config["cache_ttl"].As<std::chrono::milliseconds>(0),
+        ""
+      ) {
+  }
+
+  RequestCache(
+    const userver::components::ComponentConfig& config,
+    const userver::components::ComponentContext& context,
+    std::size_t cache_size,
+    std::chrono::milliseconds cache_ttl,
+    const std::string& name_suffix
   ) {
     const auto cache_ways = config["cache_ways"].As<std::size_t>(16);
-    const auto cache_size = config["cache_size"].As<std::size_t>(10000);
-    const auto cache_ttl = config["cache_ttl"].As<std::chrono::milliseconds>(0);
     if (config["cache_enabled"].As<bool>(false)) {
       if (cache_size <= 0) {
         throw std::runtime_error("cache_size must be positive when cache is enabled");
@@ -75,7 +89,7 @@ public:
       cache_stats_holder_ = context.FindComponent<userver::components::StatisticsStorage>().GetStorage().RegisterWriter(
         "cache",
         [cache = cache_.get()](userver::utils::statistics::Writer& writer) { writer = *cache; },
-        {{"cache_name", std::string{userver::components::GetCurrentComponentName(context)}}}
+        {{"cache_name", std::string{userver::components::GetCurrentComponentName(context)} + name_suffix}}
       );
     }
   }

@@ -1,11 +1,11 @@
 #pragma once
-#include "handlers/TonlibRequestHandler.h"
+#include "TransactionHistoryHandler.h"
 #include "schemas/v2.hpp"
 
 
 namespace ton_http::handlers {
 
-class GetTransactionsStdHandler : public TonlibRequestHandler<schemas::v2::TransactionsRequest, schemas::v2::TransactionsStd> {
+class GetTransactionsStdHandler : public TransactionHistoryHandler<schemas::v2::TransactionsStd> {
 public:
   static constexpr std::string_view kName = "handler-GetTransactionsStd";
 

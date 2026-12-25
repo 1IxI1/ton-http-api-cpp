@@ -42,6 +42,40 @@ def test_standard_pagination(api_method_call, wallet_history):
 
 
 @pytest.mark.live
+@pytest.mark.regression
+@pytest.mark.parametrize("limit", [1, 3])
+def test_standard_resume_after_to_lt(api_method_call, wallet_history, limit):
+    start, boundary = (tx["transaction_id"] for tx in wallet_history[:2])
+    first = success(api_method_call("getTransactionsStd", address=WALLET, limit=limit,
+                                    lt=start["lt"], hash=start["hash"], to_lt=boundary["lt"]))
+    assert len(first["transactions"]) == 1
+    cursor = first["previous_transaction_id"]
+    assert cursor == boundary
+    rest = success(api_method_call("getTransactionsStd", address=WALLET, limit=2,
+                                   lt=cursor["lt"], hash=cursor["hash"]))
+    items = first["transactions"] + rest["transactions"]
+    assert [transaction_id(tx) for tx in items] == [transaction_id(tx) for tx in wallet_history]
+
+
+@pytest.mark.validation
+def test_history_archival_has_no_openapi_default(raw_api_request):
+    response = raw_api_request("GET", "openapi.json")
+    assert response.status_code == 200
+    spec = response.json()
+    components = spec["components"]
+    for method in METHODS:
+        path = spec["paths"][f"/api/v2/{method}"]
+        params = [components["parameters"][item["$ref"].split("/")[-1]] for item in path["get"]["parameters"]]
+        archival, = [param for param in params if param["name"] == "archival"]
+        assert not archival.get("required", False)
+        assert "default" not in archival["schema"]
+        body = path["post"]["requestBody"]["content"]["application/json"]["schema"]
+        request = components["schemas"][body["$ref"].split("/")[-1]]
+        assert "archival" not in request["required"]
+        assert "default" not in request["properties"]["archival"]
+
+
+@pytest.mark.live
 def test_legacy_zero_lt_means_latest(api_method_call):
     # Compatibility behavior: unlike Std, legacy treats lt=0 as absent.
     result = success(api_method_call("getTransactions", address=WALLET, limit=1, lt=0))

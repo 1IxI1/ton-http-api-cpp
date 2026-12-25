@@ -10,10 +10,12 @@
 #include <userver/components/run.hpp>
 #include <userver/engine/sleep.hpp>
 #include <userver/formats/json.hpp>
+#include <userver/utils/datetime.hpp>
 #include <userver/yaml_config/merge_schemas.hpp>
 
 #include "handlers/RequestCache.h"
 #include "handlers/SerializedResult.h"
+#include "handlers/transactions/TransactionHistoryCache.h"
 #include "schemas/v2.hpp"
 
 namespace cache_key_test {
@@ -322,6 +324,75 @@ void CheckSerializedCache(
   Check(CountedResponse::serializations == 1, "concurrent readers serialized the result");
 }
 
+void CheckTransactionHistoryCache(
+  const userver::components::ComponentConfig& config, const userver::components::ComponentContext& context
+) {
+  using ton_http::handlers::TransactionHistoryCache;
+  TransactionHistoryCache::Cache latest{config, context, 8, 1s, "-latest"};
+  TransactionHistoryCache history{config, context};
+  schemas::TransactionsRequest poll;
+  poll.address = ton_http::types::ton_addr{"0:" + std::string(64, '0')};
+  auto request = poll;
+  request.lt = 12;
+  request.hash = ton_http::types::ton_hash{std::string(32, 'a')};
+  const auto& fixed = history.Select(request, latest);
+  const auto key = fixed.PrepareKey(request);
+  if (!config["cache_enabled"].As<bool>()) {
+    Check(!key, "disabled cache enabled fixed-cursor caching");
+    return;
+  }
+  Check(&fixed != &latest && &history.Select(poll, latest) == &latest, "history cache selection failed");
+  auto zero = request;
+  zero.lt = 0;
+  Check(&history.Select(zero, latest) == &latest, "zero LT selected the history cache");
+
+  schemas::Transactions page(1);
+  page.front().transaction_id.lt = *request.lt;
+  page.front().transaction_id.hash = *request.hash;
+  schemas::TransactionsStd standard;
+  standard.transactions.emplace_back().transaction_id = page.front().transaction_id;
+  Check(history.IsCacheable(request, page) && history.IsCacheable(request, standard), "confirmed page rejected");
+  page.front().transaction_id.lt = 11;
+  standard.transactions.front().transaction_id.hash = ton_http::types::ton_hash{std::string(32, 'b')};
+  Check(!history.IsCacheable(request, page) && !history.IsCacheable(request, standard), "cursor mismatch ignored");
+  Check(!history.IsCacheable(request, schemas::Transactions{}), "empty page admitted to history cache");
+
+  namespace datetime = userver::utils::datetime;
+  struct ResetTime {
+    ~ResetTime() {
+      datetime::MockNowUnset();
+    }
+  } reset_time;
+  datetime::MockNowSet(std::chrono::system_clock::now());
+  const auto payload = std::make_shared<const ton_http::handlers::SerializedResult>(1);
+  latest.Put(latest.PrepareKey(poll), payload);
+  fixed.Put(key, payload);
+  datetime::MockSleep(2s);
+  Check(!latest.Get(latest.PrepareKey(poll)), "latest transactions remained cached after two seconds");
+  Check(fixed.Get(fixed.PrepareKey(request)) == payload, "fixed page expired with latest transactions");
+  const auto check_miss = [&](auto change) {
+    auto other = request;
+    change(other);
+    Check(!fixed.Get(fixed.PrepareKey(other)), "history cache shared pages across distinct requests");
+  };
+  check_miss([](auto& r) { r.address = ton_http::types::ton_addr{"-1:" + std::string(64, '0')}; });
+  check_miss([](auto& r) { r.lt = 11; });
+  check_miss([](auto& r) { r.hash = ton_http::types::ton_hash{std::string(32, 'b')}; });
+  check_miss([](auto& r) { r.to_lt = 7; });
+  check_miss([](auto& r) { r.limit = 4; });
+  check_miss([](auto& r) { r.archival = false; });
+  check_miss([](auto& r) { r.archival = true; });
+  datetime::MockSleep(4s);
+  Check(!fixed.Get(key), "fixed page outlived its TTL");
+  fixed.Put(key, payload);
+  for (int limit : {1, 2}) {
+    auto other = request;
+    other.limit = limit;
+    fixed.Put(fixed.PrepareKey(other), payload);
+  }
+  Check(!fixed.Get(key), "fixed pages exceeded the configured capacity of two");
+}
+
 class CacheTestComponent final : public userver::components::ComponentBase {
 public:
   static userver::yaml_config::Schema GetStaticConfigSchema() {
@@ -342,6 +413,12 @@ properties:
   cache_ttl:
     type: string
     description: Entry lifetime
+  history_cache_size:
+    type: integer
+    description: History cache capacity
+  history_cache_ttl:
+    type: string
+    description: Fixed page lifetime
 )");
   }
 
@@ -350,6 +427,7 @@ properties:
   ) :
       ComponentBase(config, context) {
     CheckSerializedCache(config, context);
+    CheckTransactionHistoryCache(config, context);
     TestCache cache{config, context};
     auto& serializations = CountedRequest::serializations;
     serializations = 0;
@@ -418,6 +496,8 @@ components_manager:
       cache_size: 8
       cache_ways: 1
       cache_ttl: 100ms
+      history_cache_size: 2
+      history_cache_ttl: 5s
       cache_enabled: )" +
     std::string{enabled ? "true" : "false"} + "\n";
   userver::components::RunOnce(

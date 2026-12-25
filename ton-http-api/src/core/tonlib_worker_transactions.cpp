@@ -1,4 +1,5 @@
 #include "tonlib_worker.h"
+#include "transaction_history.h"
 #include "utils/common.hpp"
 
 namespace ton_http::core {
@@ -118,31 +119,6 @@ td::Result<tonlib_api::raw_getTransactions::ReturnType> TonlibWorker::raw_getTra
           nullptr,
           tonlib_api::make_object<tonlib_api::accountAddress>(a),
           tonlib_api::make_object<tonlib_api::internal_transactionId>(fl, fh)
-        );
-      },
-    .session = session
-  };
-  return send_request_function(std::move(request), !archival.has_value());
-}
-td::Result<tonlib_api::raw_getTransactionsV2::ReturnType> TonlibWorker::raw_getTransactionsV2(
-  const std::string& account_address,
-  const std::int64_t& from_transaction_lt,
-  const std::string& from_transaction_hash,
-  size_t count,
-  bool try_decode_messages,
-  std::optional<bool> archival,
-  multiclient::SessionPtr session
-) const {
-  auto request = multiclient::RequestFunction<tonlib_api::raw_getTransactionsV2>{
-    .parameters = {.mode = multiclient::RequestMode::Single, .archival = archival},
-    .request_creator =
-      [a = account_address, fl = from_transaction_lt, fh = from_transaction_hash, c = count, dm = try_decode_messages] {
-        return tonlib_api::make_object<tonlib_api::raw_getTransactionsV2>(
-          nullptr,
-          tonlib_api::make_object<tonlib_api::accountAddress>(a),
-          tonlib_api::make_object<tonlib_api::internal_transactionId>(fl, fh),
-          c,
-          dm
         );
       },
     .session = session
@@ -318,9 +294,6 @@ td::Result<tonlib_api::raw_getTransactionsV2::ReturnType> TonlibWorker::getTrans
   std::optional<bool> archival,
   multiclient::SessionPtr session
 ) const {
-  if (chunk_size == 0) {
-    return td::Status::Error("getTransactions chunk size must be positive");
-  }
   if (session == nullptr) {
     auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single, .archival = archival};
     TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, nullptr), "failed to get session: ");
@@ -329,68 +302,33 @@ td::Result<tonlib_api::raw_getTransactionsV2::ReturnType> TonlibWorker::getTrans
     TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, std::move(session)), "failed to get session: ");
   }
 
-  if (!(from_transaction_lt.has_value() && !from_transaction_hash.empty())) {
-    TRY_RESULT(account_state, getAddressInformation(account_address, std::nullopt, session));
-    from_transaction_lt = account_state->last_transaction_id_->lt_;
-    from_transaction_hash = account_state->last_transaction_id_->hash_;
-  }
-
-  bool reach_lt = false;
-  size_t tx_count = 0;
-  auto current_lt = from_transaction_lt.value();
-  auto current_hash = from_transaction_hash;
-
-  tonlib_api::object_ptr<tonlib_api::raw_transactions> txs = tonlib_api::make_object<tonlib_api::raw_transactions>();
-  while (!reach_lt && tx_count < count) {
-    size_t local_chunk_size = (count - tx_count > chunk_size ? chunk_size : count - tx_count);
-    TRY_RESULT(
-      local,
-      raw_getTransactionsV2(
-        account_address, current_lt, current_hash, local_chunk_size, try_decode_messages, archival, session
-      )
-    );
-    if (local->transactions_.size() > local_chunk_size) {
-      return td::Status::Error("getTransactions returned more transactions than requested");
-    }
-    if (const auto& next_tx = local->previous_transaction_id_; next_tx && next_tx->lt_ != 0) {
-      if (local->transactions_.empty()) {
-        return td::Status::Error("getTransactions returned an empty page with a continuation cursor");
-      }
-      if (static_cast<std::uint64_t>(next_tx->lt_) >= static_cast<std::uint64_t>(current_lt)) {
-        return td::Status::Error("getTransactions pagination cursor did not advance");
-      }
-    }
-    for (auto& tx : local->transactions_) {
-      if (tx->transaction_id_->lt_ <= to_transaction_lt) {
-        reach_lt = true;
-        break;
-      }
-      ++tx_count;
-    }
-
-    // it seems that previous_transaction_id_ is always not nullptr however, I'll leave it as it was in a Python version
-    if (auto& next_tx = local->previous_transaction_id_; next_tx) {
-      current_lt = next_tx->lt_;
-      current_hash = next_tx->hash_;
-    } else {
-      reach_lt = true;
-    }
-    if (current_lt == 0) {
-      reach_lt = true;
-    }
-    std::copy(
-      std::move_iterator(local->transactions_.begin()),
-      std::move_iterator(local->transactions_.end()),
-      std::back_inserter(txs->transactions_)
-    );
-    if (local->previous_transaction_id_) {
-      txs->previous_transaction_id_ = std::move(local->previous_transaction_id_);
-    }
-  }
-  if (txs->transactions_.size() > tx_count) {
-    txs->transactions_.resize(tx_count);
-  }
-  return std::move(txs);
+  const auto get_page = [&](const history::PageRequest& page) {
+    auto request = multiclient::RequestFunction<tonlib_api::raw_getTransactionsV2>{
+      .parameters = {.mode = multiclient::RequestMode::Single, .archival = page.archival},
+      .request_creator =
+        [account_address, lt = page.cursor.lt_, hash = page.cursor.hash_, limit = page.count, try_decode_messages] {
+          return tonlib_api::make_object<tonlib_api::raw_getTransactionsV2>(
+            nullptr,
+            tonlib_api::make_object<tonlib_api::accountAddress>(account_address),
+            tonlib_api::make_object<tonlib_api::internal_transactionId>(lt, hash),
+            limit,
+            try_decode_messages
+          );
+        },
+      .session = session
+    };
+    return send_request_function(std::move(request), page.retry_archival());
+  };
+  return history::read(
+    from_transaction_lt,
+    std::move(from_transaction_hash),
+    to_transaction_lt,
+    count,
+    chunk_size,
+    archival,
+    [&] { return getAddressInformation(account_address, std::nullopt, session); },
+    get_page
+  );
 }
 td::Result<tonlib_api::raw_getTransactionsV2::ReturnType> TonlibWorker::tryLocateTransactionByIncomingMessage(
   const std::string& source, const std::string& destination, std::int64_t created_lt, multiclient::SessionPtr session

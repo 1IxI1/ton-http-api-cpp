@@ -16,10 +16,11 @@ namespace ton_http::handlers {
 template <typename Request, typename Response>
 class TonlibRequestHandler : public TonlibHandlerBase {
 public:
-  using CacheKey = typename RequestCache<Request, SerializedResultPtr>::Key;
-  using Hash = typename RequestCache<Request, SerializedResultPtr>::Hash;
-  using Equal = typename RequestCache<Request, SerializedResultPtr>::Equal;
-  using Cache = typename RequestCache<Request, SerializedResultPtr>::Cache;
+  using ResponseCache = RequestCache<Request, SerializedResultPtr>;
+  using CacheKey = typename ResponseCache::Key;
+  using Hash = typename ResponseCache::Hash;
+  using Equal = typename ResponseCache::Equal;
+  using Cache = typename ResponseCache::Cache;
 
   explicit TonlibRequestHandler(
     const userver::components::ComponentConfig& config, const userver::components::ComponentContext& context
@@ -74,12 +75,12 @@ public:
     return response_body;
   }
 
-  std::optional<SerializedResultPtr> TryGetCachedResponse(const std::optional<CacheKey>& key) const {
-    return cache_.Get(key);
+  virtual const ResponseCache& GetCache(const Request&) const {
+    return cache_;
   }
 
-  void CacheResponse(const std::optional<CacheKey>& key, const SerializedResultPtr& response) const {
-    cache_.Put(key, response);
+  virtual bool IsCacheable(const Request&, const Response&) const {
+    return true;
   }
 
   std::string HandleRequestThrow(const HttpRequest& request, RequestContext& context) const override {
@@ -99,8 +100,8 @@ public:
     }
 
     // validate request
-    auto tonlib_request = context.GetData<Request>(kRequest);
-    if (auto validate_result = ValidateRequest(tonlib_request); validate_result.is_error()) {
+    const auto& parsed_request = context.GetData<Request>(kRequest);
+    if (auto validate_result = ValidateRequest(parsed_request); validate_result.is_error()) {
       auto error = validate_result.move_as_error();
       return ReturnErrorResponse(
         request,
@@ -112,11 +113,13 @@ public:
 
     // check cache
     // Keep the same request snapshot for lookup and insertion across the Tonlib wait.
-    const auto cache_key = cache_.PrepareKey(tonlib_request);
-    if (auto tonlib_cached_response = TryGetCachedResponse(cache_key); tonlib_cached_response.has_value()) {
+    const auto& cache = GetCache(parsed_request);
+    const auto cache_key = cache.PrepareKey(parsed_request);
+    if (auto tonlib_cached_response = cache.Get(cache_key); tonlib_cached_response.has_value()) {
       return ReturnTonlibResponse(request, context, *tonlib_cached_response.value(), true);
     }
 
+    auto tonlib_request = parsed_request;
     auto tonlib_response = HandleRequestTonlibThrow(tonlib_request, session);
     if (tonlib_response.is_error()) {
       auto tonlib_error = tonlib_response.move_as_error();
@@ -127,12 +130,12 @@ public:
 
     auto tonlib_result = tonlib_response.move_as_ok();
 
-    if (!cache_key) {
+    if (!cache_key || !IsCacheable(parsed_request, tonlib_result)) {
       return ReturnTonlibResponse(request, context, SerializedResult{tonlib_result}, false);
     }
 
     const auto serialized_result = std::make_shared<const SerializedResult>(tonlib_result);
-    CacheResponse(cache_key, serialized_result);
+    cache.Put(cache_key, serialized_result);
     return ReturnTonlibResponse(request, context, *serialized_result, false);
   }
 
@@ -153,7 +156,7 @@ public:
   }
 
 private:
-  RequestCache<Request, SerializedResultPtr> cache_;
+  ResponseCache cache_;
 };
 
 }  // namespace ton_http::handlers

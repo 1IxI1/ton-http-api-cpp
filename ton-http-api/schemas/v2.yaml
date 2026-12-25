@@ -1385,8 +1385,8 @@ paths:
       description: >-
         Returns transaction history for an account. Transactions are returned newest-first. Each
         transaction shows the incoming message that triggered it, all outgoing messages, and fees
-        paid. For pagination: use the `lt` and `hash` from the oldest transaction as the starting
-        point for the next request.
+        paid. The starting `lt` and `hash` are inclusive. Reusing the oldest returned transaction
+        as the next starting point repeats that transaction. Only transactions above `to_lt` are returned.
       operationId: getTransactions_get
       parameters:
         - $ref: '#/components/parameters/address'
@@ -1396,7 +1396,7 @@ paths:
           description: >-
             SHA-256 transaction hash to start pagination from
         - $ref: '#/components/parameters/toLtOptional'
-        - $ref: '#/components/parameters/archivalOptional'
+        - $ref: '#/components/parameters/historyArchivalOptional'
       responses:
         200:
           description: >-
@@ -1417,8 +1417,8 @@ paths:
       description: >-
         Returns transaction history for an account. Transactions are returned newest-first. Each
         transaction shows the incoming message that triggered it, all outgoing messages, and fees
-        paid. For pagination: use the `lt` and `hash` from the oldest transaction as the starting
-        point for the next request.
+        paid. The starting `lt` and `hash` are inclusive. Reusing the oldest returned transaction
+        as the next starting point repeats that transaction. Only transactions above `to_lt` are returned.
       operationId: getTransactions_post
       requestBody:
         content:
@@ -1447,8 +1447,9 @@ paths:
       description: >-
         Returns transaction history for an account in a standardized format. Transactions are
         returned newest-first. Each transaction includes the triggering inbound message, all
-        outbound messages, and fees paid. The response includes a `previous_transaction_id` cursor
-        for paginating through older transactions.
+        outbound messages, and fees paid. `previous_transaction_id` points to the first transaction
+        omitted by `limit` or `to_lt`. Pass its `lt` and `hash` to resume there, removing or lowering
+        `to_lt` if the cursor reached that bound. A cursor with `lt` zero marks the end of history.
       operationId: getTransactionsStd_get
       parameters:
         - $ref: '#/components/parameters/address'
@@ -1458,7 +1459,7 @@ paths:
           description: >-
             SHA-256 transaction hash to start pagination from
         - $ref: '#/components/parameters/toLtOptional'
-        - $ref: '#/components/parameters/archivalOptional'
+        - $ref: '#/components/parameters/historyArchivalOptional'
       responses:
         200:
           description: >-
@@ -1479,8 +1480,9 @@ paths:
       description: >-
         Returns transaction history for an account in a standardized format. Transactions are
         returned newest-first. Each transaction includes the triggering inbound message, all
-        outbound messages, and fees paid. The response includes a `previous_transaction_id` cursor
-        for paginating through older transactions.
+        outbound messages, and fees paid. `previous_transaction_id` points to the first transaction
+        omitted by `limit` or `to_lt`. Pass its `lt` and `hash` to resume there, removing or lowering
+        `to_lt` if the cursor reached that bound. A cursor with `lt` zero marks the end of history.
       operationId: getTransactionsStd_post
       requestBody:
         content:
@@ -2169,13 +2171,23 @@ components:
       name: to_lt
       in: query
       description: >-
-        Stop fetching when reaching this logical time. Set to 0 (default) to leave the lower
-        logical-time bound unspecified.
+        Exclusive lower bound. Only transactions with `lt` greater than `to_lt` are returned.
+        Set to 0 (default) to leave the lower bound unspecified.
       required: false
       schema:
         type: string
         x-usrv-cpp-type: 'std::int64_t'
         default: 0
+    historyArchivalOptional:
+      name: archival
+      in: query
+      description: >-
+        Omit to allow any node and retry a failed history read once on an archival node if available.
+        `false` selects only non-archival nodes; `true` selects only archival nodes.
+        Neither explicit value enables the archival retry.
+      required: false
+      schema:
+        type: boolean
     archivalOptional:
       name: archival
       in: query
@@ -2643,7 +2655,7 @@ components:
           $ref: '#/components/schemas/TonHash'
         to_lt:
           description: >-
-            Stop returning items at this logical time.
+            Exclusive lower bound. Only transactions with `lt` greater than `to_lt` are returned.
           oneOf:
             - type: string
             - type: integer
@@ -2652,7 +2664,9 @@ components:
           x-usrv-cpp-type: 'std::int64_t'
         archival:
           description: >-
-            Whether to use archival nodes for old data.
+            Omit to allow any node and retry a failed history read once on an archival node if available.
+            `false` selects only non-archival nodes; `true` selects only archival nodes.
+            Neither explicit value enables the archival retry.
           oneOf:
             - type: string
             - type: integer
@@ -5395,7 +5409,8 @@ components:
             $ref: '#/components/schemas/TransactionStd'
         previous_transaction_id:
           description: >-
-            Use this as cursor to fetch the next page of older transactions.
+            First transaction not returned, even on an empty page at `to_lt`. Resume with this
+            `lt` and `hash`. An `lt` of zero indicates the end of history.
           $ref: '#/components/schemas/InternalTransactionId'
     ExtMessageInfo:
       description: >-

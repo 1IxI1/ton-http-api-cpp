@@ -231,15 +231,6 @@ private:
     std::optional<bool> archival = std::nullopt,
     multiclient::SessionPtr session = nullptr
   ) const;
-  [[nodiscard]] td::Result<tonlib_api::raw_getTransactionsV2::ReturnType> raw_getTransactionsV2(
-    const std::string& account_address,
-    const std::int64_t& from_transaction_lt,
-    const std::string& from_transaction_hash,
-    size_t count,
-    bool try_decode_messages,
-    std::optional<bool> archival = std::nullopt,
-    multiclient::SessionPtr session = nullptr
-  ) const;
 
   [[nodiscard]] td::Result<RunGetMethodResult> runGetMethod_impl(
     std::int64_t smc_id,

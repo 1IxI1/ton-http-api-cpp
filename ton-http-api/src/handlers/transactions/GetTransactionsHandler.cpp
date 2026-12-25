@@ -3,12 +3,13 @@
 #include <boost/lexical_cast.hpp>
 
 #include "converters/convert.hpp"
+#include "core/transaction_history.h"
 #include "utils/common.hpp"
 
 ton_http::handlers::GetTransactionsHandler::GetTransactionsHandler(
   const userver::components::ComponentConfig& config, const userver::components::ComponentContext& context
 ) :
-    TonlibRequestHandler(config, context) {
+    TransactionHistoryHandler(config, context) {
 }
 
 ton_http::schemas::v2::TransactionsRequest ton_http::handlers::GetTransactionsHandler::
@@ -94,7 +95,6 @@ ton_http::handlers::GetTransactionsHandler::HandleRequestTonlibThrow(
   auto lt = request.lt.has_value() && request.lt.value() == 0 ? std::nullopt : request.lt;
   auto hash = request.hash.has_value() ? request.hash.value().GetUnderlying() : "";
   auto to_lt = request.to_lt.has_value() ? request.to_lt.value() : 0;
-  constexpr size_t CHUNK_SIZE = 256;
   constexpr bool TRY_DECODE_MESSAGES = true;
   TRY_RESULT(
     result,
@@ -105,7 +105,7 @@ ton_http::handlers::GetTransactionsHandler::HandleRequestTonlibThrow(
       hash,
       to_lt,
       request.limit.value_or(10),
-      CHUNK_SIZE,
+      core::history::kPageSize,
       TRY_DECODE_MESSAGES,
       request.archival,
       session
