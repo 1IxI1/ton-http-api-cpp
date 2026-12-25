@@ -47,9 +47,5 @@ ton_http::handlers::GetShardAccountCellHandler::HandleRequestTonlibThrow(
   if (result.is_error()) {
     return result.move_as_error();
   }
-  auto result_ok = result.move_as_ok();
-
-  // prepare response
-  auto response = converters::Convert(result_ok);
-  return response;
+  return converters::Convert(result.move_as_ok());
 }

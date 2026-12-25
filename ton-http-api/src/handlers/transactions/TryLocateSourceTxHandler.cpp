@@ -1,6 +1,7 @@
 #include "TryLocateSourceTxHandler.h"
 
 #include <boost/lexical_cast.hpp>
+#include <utility>
 
 #include "converters/convert.hpp"
 
@@ -58,5 +59,5 @@ td::Result<ton_http::schemas::v2::Transaction> ton_http::handlers::TryLocateSour
   if (result->transactions_.empty()) {
     throw utils::TonlibException("transaction not found", 404);
   }
-  return converters::Convert<schemas::v2::Transaction>(result->transactions_.front());
+  return converters::Convert<schemas::v2::Transaction>(std::move(result->transactions_.front()));
 }

@@ -1,6 +1,7 @@
 #include "GetTransactionsHandler.h"
 
 #include <boost/lexical_cast.hpp>
+#include <utility>
 
 #include "converters/convert.hpp"
 #include "utils/common.hpp"
@@ -111,5 +112,5 @@ ton_http::handlers::GetTransactionsHandler::HandleRequestTonlibThrow(
       session
     )
   );
-  return converters::Convert<schemas::v2::Transactions>(result);
+  return converters::Convert<schemas::v2::Transactions>(std::move(result));
 }

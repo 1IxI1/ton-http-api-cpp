@@ -1,6 +1,7 @@
 #include "GetBlockTransactionsExtHandler.h"
 
 #include <boost/lexical_cast.hpp>
+#include <utility>
 
 #include "converters/convert.hpp"
 
@@ -124,5 +125,5 @@ ton_http::handlers::GetBlockTransactionsExtHandler::HandleRequestTonlibThrow(
       session
     )
   );
-  return converters::Convert(result);
+  return converters::Convert(std::move(result));
 }

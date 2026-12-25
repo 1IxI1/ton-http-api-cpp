@@ -162,6 +162,15 @@ target_link_libraries(ton-http-api-cache-test PRIVATE
         userver::core userver::chaotic ${PROJECT_NAME}-userver-types)
 add_dependencies(ton-http-api-cache-test ${PROJECT_NAME}-chgen)
 
+# Transaction conversion and serialization using in-memory Tonlib replies.
+add_executable(ton-http-api-transaction-tests EXCLUDE_FROM_ALL
+        tests/transaction_conversion_test.cpp src/schemas/v2.cpp)
+target_include_directories(ton-http-api-transaction-tests PRIVATE src ${CMAKE_CURRENT_SOURCE_DIR}/../external/ton)
+target_link_libraries(ton-http-api-transaction-tests PRIVATE
+        userver::core userver::chaotic ${PROJECT_NAME}-userver-types tl_tonlib_api tdutils)
+add_dependencies(ton-http-api-transaction-tests ${PROJECT_NAME}-chgen)
+add_test(NAME ton-http-api-transaction-conversion COMMAND ton-http-api-transaction-tests)
+
 # Deterministic DNS protocol tests; no live lite server or userver testsuite needed.
 add_executable(ton-http-api-dns-tests EXCLUDE_FROM_ALL tests/dns_test.cpp src/core/dns.cpp)
 target_include_directories(ton-http-api-dns-tests PRIVATE src)

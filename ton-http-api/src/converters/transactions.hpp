@@ -1,21 +1,39 @@
 #pragma once
-#include "auto/tl/tonlib_api.h"
-#include "schemas/v2.hpp"
+#include <cstdint>
+#include <cstring>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
 
+#include "auto/tl/tonlib_api.h"
+#include "block/block.h"
+#include "common.hpp"
+#include "schemas/v2.hpp"
+#include "td/utils/base64.h"
+#include "td/utils/misc.h"
+#include "vm/boc.h"
 
 namespace ton_http::converters {
 
 using namespace ton;
 
 inline schemas::v2::ShortTxId Convert(
-  const tonlib_api::object_ptr<tonlib_api::blocks_shortTxId>& value, std::int32_t workchain
+  const tonlib_api::object_ptr<tonlib_api::blocks_shortTxId>& value, const std::string& workchain_prefix
 ) {
   schemas::v2::ShortTxId result;
   result.mode = value->mode_;
-  result.account = types::ton_addr{std::to_string(workchain) + ":" + td::hex_encode(value->account_)};
+  result.account = types::ton_addr{workchain_prefix + td::hex_encode(value->account_)};
   result.lt = value->lt_;
   result.hash = types::ton_hash{value->hash_};
   return result;
+}
+
+inline schemas::v2::ShortTxId Convert(
+  const tonlib_api::object_ptr<tonlib_api::blocks_shortTxId>& value, std::int32_t workchain
+) {
+  return Convert(value, std::to_string(workchain) + ":");
 }
 
 inline schemas::v2::BlockTransactions Convert(const tonlib_api::blocks_getTransactions::ReturnType& value) {
@@ -23,8 +41,10 @@ inline schemas::v2::BlockTransactions Convert(const tonlib_api::blocks_getTransa
   result.id = Convert(value->id_);
   result.req_count = value->req_count_;
   result.incomplete = value->incomplete_;
+  result.transactions.reserve(value->transactions_.size());
+  const auto workchain_prefix = std::to_string(result.id.workchain) + ":";
   for (const auto& item : value->transactions_) {
-    result.transactions.emplace_back(Convert(item, result.id.workchain));
+    result.transactions.emplace_back(Convert(item, workchain_prefix));
   }
   return result;
 }
@@ -43,22 +63,22 @@ inline schemas::v2::MsgData Convert(const tonlib_api::object_ptr<tonlib_api::msg
         schemas::v2::MsgDataRaw res;
         res.body = types::bytes{val.body_};
         res.init_state = types::bytes{val.init_state_};
-        result = res;
+        result = std::move(res);
       },
       [&](const tonlib_api::msg_dataText& val) {
         schemas::v2::MsgDataText res;
         res.text = types::bytes{val.text_};
-        result = res;
+        result = std::move(res);
       },
       [&](const tonlib_api::msg_dataDecryptedText& val) {
         schemas::v2::MsgDataDecryptedText res;
         res.text = types::bytes{val.text_};
-        result = res;
+        result = std::move(res);
       },
       [&](const tonlib_api::msg_dataEncryptedText& val) {
         schemas::v2::MsgDataEncryptedText res;
         res.text = types::bytes{val.text_};
-        result = res;
+        result = std::move(res);
       },
       [&](const auto&) { LOG_ERROR() << "Unsupported msg data type: " << value->get_id(); }
     )
@@ -144,115 +164,101 @@ inline schemas::v2::Message Convert<schemas::v2::Message>(
   return result;
 }
 
+namespace detail {
+
+template <typename To, typename Transaction>
+To ConvertTransaction(Transaction&& value, const To* previous = nullptr) {
+  To result;
+  result.address = Convert(value.address_);
+  if constexpr (!std::is_same_v<To, schemas::v2::TransactionStd>) {
+    // Account histories usually repeat one address; blocks may switch accounts between rows.
+    if (previous && previous->address.account_address.GetUnderlying() == value.address_->account_address_) {
+      result.account = previous->account;
+    } else {
+      const auto account = block::StdAddress::parse(value.address_->account_address_).move_as_ok();
+      result.account = types::ton_addr{std::to_string(account.workchain) + ":" + account.addr.to_hex()};
+    }
+  }
+  result.utime = value.utime_;
+  result.transaction_id = Convert(value.transaction_id_);
+  result.fee = types::int256{std::to_string(value.fee_)};
+  result.storage_fee = types::int256{std::to_string(value.storage_fee_)};
+  result.other_fee = types::int256{std::to_string(value.other_fee_)};
+  using Message = typename decltype(result.out_msgs)::value_type;
+  if (value.in_msg_) {
+    result.in_msg = Convert<Message>(value.in_msg_);
+  }
+  result.out_msgs.reserve(value.out_msgs_.size());
+  for (const auto& msg : value.out_msgs_) {
+    result.out_msgs.emplace_back(Convert<Message>(msg));
+  }
+  result.data = types::bytes{std::forward<Transaction>(value).data_};
+  return result;
+}
+
+template <typename To, typename Page>
+std::vector<To> ConvertTransactionList(Page&& page) {
+  std::vector<To> result;
+  result.reserve(page.transactions_.size());
+  for (auto& tx : page.transactions_) {
+    const auto* previous = result.empty() ? nullptr : &result.back();
+    // Dereferencing an object_ptr always yields an lvalue. Only an owned page can give up its BoCs.
+    if constexpr (std::is_lvalue_reference_v<Page>) {
+      result.emplace_back(ConvertTransaction<To>(*tx, previous));
+    } else {
+      result.emplace_back(ConvertTransaction<To>(std::move(*tx), previous));
+    }
+  }
+  return result;
+}
+
+template <typename To, typename Page>
+To ConvertTransactionPage(Page&& page) {
+  if constexpr (std::is_same_v<To, schemas::v2::Transactions>) {
+    return ConvertTransactionList<schemas::v2::Transaction>(std::forward<Page>(page));
+  } else {
+    To result;
+    if constexpr (std::is_same_v<To, schemas::v2::TransactionsStd>) {
+      result.previous_transaction_id = Convert(page.previous_transaction_id_);
+    } else {
+      result.id = Convert(page.id_);
+      result.req_count = page.req_count_;
+      result.incomplete = page.incomplete_;
+    }
+    using Transaction = typename decltype(result.transactions)::value_type;
+    result.transactions = ConvertTransactionList<Transaction>(std::forward<Page>(page));
+    return result;
+  }
+}
+
+}  // namespace detail
+
 template <typename To>
-To Convert(const tonlib_api::object_ptr<tonlib_api::raw_transaction>&) {
-  throw std::logic_error("Not implemented");
+To Convert(const tonlib_api::object_ptr<tonlib_api::raw_transaction>& value) {
+  return detail::ConvertTransaction<To>(*value);
 }
 
-template <>
-inline schemas::v2::TransactionStd Convert<schemas::v2::TransactionStd>(
-  const tonlib_api::object_ptr<tonlib_api::raw_transaction>& value
-) {
-  schemas::v2::TransactionStd result;
-  result.address = Convert(value->address_);
-  result.utime = value->utime_;
-  result.data = types::bytes{value->data_};
-  result.transaction_id = Convert(value->transaction_id_);
-  result.fee = types::int256{std::to_string(value->fee_)};
-  result.storage_fee = types::int256{std::to_string(value->storage_fee_)};
-  result.other_fee = types::int256{std::to_string(value->other_fee_)};
-  if (value->in_msg_) {
-    result.in_msg = Convert<schemas::v2::MessageStd>(value->in_msg_);
-  }
-  for (const auto& msg : value->out_msgs_) {
-    result.out_msgs.emplace_back(Convert<schemas::v2::MessageStd>(msg));
-  }
-  return result;
-}
-
-
-template <>
-inline schemas::v2::TransactionExt Convert<schemas::v2::TransactionExt>(
-  const tonlib_api::object_ptr<tonlib_api::raw_transaction>& value
-) {
-  schemas::v2::TransactionExt result;
-  result.address = Convert(value->address_);
-  auto account = block::StdAddress::parse(value->address_->account_address_).move_as_ok();
-  result.account = types::ton_addr{std::to_string(account.workchain) + ":" + account.addr.to_hex()};
-  result.utime = value->utime_;
-  result.data = types::bytes{value->data_};
-  result.transaction_id = Convert(value->transaction_id_);
-  result.fee = types::int256{std::to_string(value->fee_)};
-  result.storage_fee = types::int256{std::to_string(value->storage_fee_)};
-  result.other_fee = types::int256{std::to_string(value->other_fee_)};
-  if (value->in_msg_) {
-    result.in_msg = Convert<schemas::v2::MessageStd>(value->in_msg_);
-  }
-  for (const auto& msg : value->out_msgs_) {
-    result.out_msgs.emplace_back(Convert<schemas::v2::MessageStd>(msg));
-  }
-  return result;
-}
-
-template <>
-inline schemas::v2::Transaction Convert<schemas::v2::Transaction>(
-  const tonlib_api::object_ptr<tonlib_api::raw_transaction>& value
-) {
-  schemas::v2::Transaction result;
-  result.address = Convert(value->address_);
-  const auto account = block::StdAddress::parse(value->address_->account_address_).move_as_ok();
-  result.account = types::ton_addr{std::to_string(account.workchain) + ":" + account.addr.to_hex()};
-  result.utime = value->utime_;
-  result.data = types::bytes{value->data_};
-  result.transaction_id = Convert(value->transaction_id_);
-  result.fee = types::int256{std::to_string(value->fee_)};
-  result.storage_fee = types::int256{std::to_string(value->storage_fee_)};
-  result.other_fee = types::int256{std::to_string(value->other_fee_)};
-  if (value->in_msg_) {
-    result.in_msg = Convert<schemas::v2::Message>(value->in_msg_);
-  }
-  for (const auto& msg : value->out_msgs_) {
-    result.out_msgs.emplace_back(Convert<schemas::v2::Message>(msg));
-  }
-  return result;
+template <typename To>
+To Convert(tonlib_api::object_ptr<tonlib_api::raw_transaction>&& value) {
+  return detail::ConvertTransaction<To>(std::move(*value));
 }
 
 inline schemas::v2::BlockTransactionsExt Convert(const tonlib_api::blocks_getTransactionsExt::ReturnType& value) {
-  schemas::v2::BlockTransactionsExt result;
-  result.id = Convert(value->id_);
-  result.req_count = value->req_count_;
-  result.incomplete = value->incomplete_;
-  for (const auto& item : value->transactions_) {
-    result.transactions.emplace_back(Convert<schemas::v2::TransactionExt>(item));
-  }
-  return result;
+  return detail::ConvertTransactionPage<schemas::v2::BlockTransactionsExt>(*value);
+}
+
+inline schemas::v2::BlockTransactionsExt Convert(tonlib_api::blocks_getTransactionsExt::ReturnType&& value) {
+  return detail::ConvertTransactionPage<schemas::v2::BlockTransactionsExt>(std::move(*value));
 }
 
 template <typename To>
-To Convert(const tonlib_api::object_ptr<tonlib_api::raw_transactions>&) {
-  throw std::logic_error("Not implemented");
+To Convert(const tonlib_api::object_ptr<tonlib_api::raw_transactions>& value) {
+  return detail::ConvertTransactionPage<To>(*value);
 }
 
-template <>
-inline schemas::v2::TransactionsStd Convert<schemas::v2::TransactionsStd>(
-  const tonlib_api::object_ptr<tonlib_api::raw_transactions>& value
-) {
-  schemas::v2::TransactionsStd result;
-  for (const auto& tx : value->transactions_) {
-    result.transactions.emplace_back(Convert<schemas::v2::TransactionStd>(tx));
-  }
-  result.previous_transaction_id = Convert(value->previous_transaction_id_);
-  return result;
+template <typename To>
+To Convert(tonlib_api::object_ptr<tonlib_api::raw_transactions>&& value) {
+  return detail::ConvertTransactionPage<To>(std::move(*value));
 }
 
-template <>
-inline schemas::v2::Transactions Convert<schemas::v2::Transactions>(
-  const tonlib_api::object_ptr<tonlib_api::raw_transactions>& value
-) {
-  schemas::v2::Transactions result;
-  for (const auto& tx : value->transactions_) {
-    result.emplace_back(Convert<schemas::v2::Transaction>(tx));
-  }
-  return result;
-}
 }  // namespace ton_http::converters

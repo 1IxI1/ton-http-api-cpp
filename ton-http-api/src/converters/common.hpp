@@ -1,8 +1,11 @@
 #pragma once
+#include <utility>
+
 #include "auto/tl/tonlib_api.h"
 #include "auto/tl/tonlib_api.hpp"
 #include "schemas/v2.hpp"
 #include "td/utils/overloaded.h"
+#include "userver/logging/log.hpp"
 
 
 namespace ton_http::converters {
@@ -40,7 +43,8 @@ inline std::vector<schemas::v2::ExtraCurrencyBalance> Convert(
   const std::vector<tonlib_api::object_ptr<tonlib_api::extraCurrency>>& value
 ) {
   std::vector<schemas::v2::ExtraCurrencyBalance> result;
-  for (auto& item : value) {
+  result.reserve(value.size());
+  for (const auto& item : value) {
     result.emplace_back(Convert(item));
   }
   return result;
@@ -153,6 +157,12 @@ inline schemas::v2::AccountState Convert(const tonlib_api::object_ptr<tonlib_api
 inline schemas::v2::TvmCell Convert(const tonlib_api::object_ptr<tonlib_api::tvm_cell>& value) {
   schemas::v2::TvmCell result;
   result.bytes = types::bytes{value->bytes_};
+  return result;
+}
+
+inline schemas::v2::TvmCell Convert(tonlib_api::object_ptr<tonlib_api::tvm_cell>&& value) {
+  schemas::v2::TvmCell result;
+  result.bytes = types::bytes{std::move(value->bytes_)};
   return result;
 }
 
