@@ -169,12 +169,7 @@ td::Result<tonlib_api::blocks_getTransactions::ReturnType> TonlibWorker::getBloc
     TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, std::move(session)), "failed to get session: ");
   }
 
-  tonlib_api::object_ptr<tonlib_api::ton_blockIdExt> blk_id = nullptr;
-  if (!root_hash.empty() && !file_hash.empty()) {
-    blk_id = tonlib_api::make_object<tonlib_api::ton_blockIdExt>(workchain, shard, seqno, root_hash, file_hash);
-  } else {
-    TRY_RESULT_ASSIGN(blk_id, lookupBlock(workchain, shard, seqno, std::nullopt, std::nullopt, session));
-  }
+  TRY_RESULT(blk_id, block_lookup_.resolve(workchain, shard, seqno, root_hash, file_hash, session));
 
   tonlib_api::object_ptr<tonlib_api::blocks_accountTransactionId> after;
   if (after_lt.has_value()) {
@@ -248,12 +243,7 @@ td::Result<tonlib_api::blocks_getTransactionsExt::ReturnType> TonlibWorker::getB
     TRY_RESULT_PREFIX_ASSIGN(session, get_session(options, std::move(session)), "failed to get session: ");
   }
 
-  tonlib_api::object_ptr<tonlib_api::ton_blockIdExt> blk_id = nullptr;
-  if (!root_hash.empty() && !file_hash.empty()) {
-    blk_id = tonlib_api::make_object<tonlib_api::ton_blockIdExt>(workchain, shard, seqno, root_hash, file_hash);
-  } else {
-    TRY_RESULT_ASSIGN(blk_id, lookupBlock(workchain, shard, seqno, std::nullopt, std::nullopt, session));
-  }
+  TRY_RESULT(blk_id, block_lookup_.resolve(workchain, shard, seqno, root_hash, file_hash, session));
 
   tonlib_api::object_ptr<tonlib_api::blocks_accountTransactionId> after;
   if (after_lt.has_value()) {

@@ -7,7 +7,13 @@
 ton_http::handlers::GetShardsHandler::GetShardsHandler(
   const userver::components::ComponentConfig& config, const userver::components::ComponentContext& context
 ) :
-    TonlibRequestHandler(config, context) {
+    TonlibRequestHandler(
+      config,
+      context,
+      userver::components::GetCurrentComponentName(context) == "handler-Shards" ?
+        context.FindComponentOptional<GetShardsHandler>() :
+        nullptr
+    ) {
 }
 
 ton_http::schemas::v2::ShardsRequest ton_http::handlers::GetShardsHandler::ParseTonlibGetRequest(

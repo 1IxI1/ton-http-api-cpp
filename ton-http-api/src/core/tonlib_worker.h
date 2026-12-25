@@ -1,4 +1,5 @@
 #pragma once
+#include "block_lookup.h"
 #include "tonlib-multiclient/multi_client.h"
 #include "tonlib-multiclient/request.h"
 #include "types.hpp"
@@ -205,6 +206,9 @@ public:
 
 private:
   multiclient::MultiClient tonlib_;
+  BlockLookup block_lookup_{[this](auto workchain, auto shard, auto seqno, auto session) {
+    return lookupBlock(workchain, shard, seqno, std::nullopt, std::nullopt, std::move(session));
+  }};
 
   [[nodiscard]] td::Result<multiclient::SessionPtr> get_session(
     const multiclient::RequestParameters& options, multiclient::SessionPtr&& session

@@ -18,6 +18,8 @@ def test_block_transactions(api_method_call, mc_block, method):
             assert int(tx["lt"]) > 0
             binary(tx["hash"], 32)
         else:
+            assert tx["@type"] == "raw.transactionExt"
+            assert tx["account"]
             transaction_id(tx)
             boc(tx["data"])
 

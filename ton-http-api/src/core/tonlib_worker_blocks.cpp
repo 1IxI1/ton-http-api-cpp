@@ -79,50 +79,17 @@ td::Result<tonlib_api::blocks_getShardBlockProof::ReturnType> TonlibWorker::getS
   const std::optional<std::int32_t>& from_seqno,
   multiclient::SessionPtr session
 ) const {
-  std::int32_t mode = 0;
-  TRY_RESULT(blk_id, lookupBlock(workchain, shard, seqno, std::nullopt, std::nullopt, session));
+  if (from_seqno && (!session || !session->is_valid())) {
+    const auto options = multiclient::RequestParameters{.mode = multiclient::RequestMode::Single};
+    TRY_RESULT_ASSIGN(session, get_session(options, std::move(session)));
+  }
+  TRY_RESULT(ids, block_lookup_.proofBlocks(workchain, shard, seqno, from_seqno, session));
   auto request = multiclient::RequestFunction<tonlib_api::blocks_getShardBlockProof>{
     .parameters = {.mode = multiclient::RequestMode::Single},
     .request_creator =
-      [mode,
-       w = blk_id->workchain_,
-       s = blk_id->shard_,
-       ss = blk_id->seqno_,
-       r = blk_id->root_hash_,
-       f = blk_id->file_hash_] {
-        return tonlib_api::make_object<tonlib_api::blocks_getShardBlockProof>(
-          tonlib_api::make_object<tonlib_api::ton_blockIdExt>(w, s, ss, r, f), mode, nullptr
-        );
-      },
+      [blocks = std::make_shared<const BlockLookup::ProofBlocks>(std::move(ids))] { return blocks->makeRequest(); },
     .session = session
   };
-
-  tonlib_api::object_ptr<tonlib_api::ton_blockIdExt> from_blk_id = nullptr;
-  if (from_seqno.has_value()) {
-    mode = 1;
-    TRY_RESULT_PREFIX_ASSIGN(
-      from_blk_id,
-      lookupBlock(ton::masterchainId, ton::shardIdAll, from_seqno.value(), std::nullopt, std::nullopt, session),
-      "lookup from block error: "
-    );
-    request.request_creator = [mode,
-                               w = blk_id->workchain_,
-                               s = blk_id->shard_,
-                               ss = blk_id->seqno_,
-                               r = blk_id->root_hash_,
-                               f = blk_id->file_hash_,
-                               fw = from_blk_id->workchain_,
-                               fs = from_blk_id->shard_,
-                               fss = from_blk_id->seqno_,
-                               fr = from_blk_id->root_hash_,
-                               ff = from_blk_id->file_hash_] {
-      return tonlib_api::make_object<tonlib_api::blocks_getShardBlockProof>(
-        tonlib_api::make_object<tonlib_api::ton_blockIdExt>(w, s, ss, r, f),
-        mode,
-        tonlib_api::make_object<tonlib_api::ton_blockIdExt>(fw, fs, fss, fr, ff)
-      );
-    };
-  }
   return send_request_function(std::move(request), true);
 }
 td::Result<tonlib_api::blocks_getShards::ReturnType> TonlibWorker::getShards(
@@ -156,12 +123,7 @@ td::Result<tonlib_api::blocks_getBlockHeader::ReturnType> TonlibWorker::getBlock
   const std::string& file_hash,
   multiclient::SessionPtr session
 ) const {
-  tonlib_api::object_ptr<tonlib_api::ton_blockIdExt> blk_id = nullptr;
-  if (!root_hash.empty() && !file_hash.empty()) {
-    blk_id = tonlib_api::make_object<tonlib_api::ton_blockIdExt>(workchain, shard, seqno, root_hash, file_hash);
-  } else {
-    TRY_RESULT_ASSIGN(blk_id, lookupBlock(workchain, shard, seqno, std::nullopt, std::nullopt, session));
-  }
+  TRY_RESULT(blk_id, block_lookup_.resolve(workchain, shard, seqno, root_hash, file_hash, session));
   auto request = multiclient::RequestFunction<tonlib_api::blocks_getBlockHeader>{
     .parameters = {.mode = multiclient::RequestMode::Single},
     .request_creator =

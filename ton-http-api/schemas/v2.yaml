@@ -2409,7 +2409,7 @@ components:
           x-usrv-cpp-type: 'std::int32_t'
         from_seqno:
           description: >-
-            Starting masterchain block for proof generation.
+            Starting masterchain block for proof generation. Defaults to the latest masterchain block.
           oneOf:
             - type: string
             - type: integer
@@ -4229,22 +4229,69 @@ components:
         - other_fee
         - out_msgs
     TransactionExt:
-      allOf:
-        - $ref: '#/components/schemas/TransactionStd'
-        - type: object
-          additionalProperties: false
-          properties:
-            '@type':
-              description: >-
-                Object type identifier.
-              type: string
-              enum:
-                - raw.transactionExt
-              default: raw.transactionExt
-            account:
-              description: >-
-                The account address that this transaction belongs to.
-              $ref: '#/components/schemas/TonAddr'
+      type: object
+      additionalProperties: false
+      properties:
+        '@type':
+          description: >-
+            Type identifier for full transactions returned by getBlockTransactionsExt.
+          type: string
+          enum:
+            - raw.transactionExt
+          default: raw.transactionExt
+        address:
+          description: >-
+            Account address object for this transaction.
+          $ref: '#/components/schemas/AccountAddress'
+        utime:
+          type: integer
+          description: >-
+            Unix timestamp when this transaction was executed.
+        data:
+          description: >-
+            Full transaction data serialized as BoC, base64 encoded.
+          $ref: '#/components/schemas/Bytes'
+        transaction_id:
+          description: >-
+            The transaction identifier, represented by logical time and transaction hash.
+          $ref: '#/components/schemas/InternalTransactionId'
+        fee:
+          description: >-
+            Total fees paid for this transaction, in nanotons.
+          $ref: '#/components/schemas/Int256'
+        storage_fee:
+          description: >-
+            Storage fees paid for this transaction, in nanotons.
+          $ref: '#/components/schemas/Int256'
+        other_fee:
+          description: >-
+            Computation and action fees paid for this transaction, in nanotons.
+          $ref: '#/components/schemas/Int256'
+        in_msg:
+          description: >-
+            The inbound message that triggered this transaction, if present.
+          $ref: '#/components/schemas/MessageStd'
+        out_msgs:
+          description: >-
+            Outbound messages produced by this transaction.
+          type: array
+          items:
+            $ref: '#/components/schemas/MessageStd'
+        account:
+          description: >-
+            Account address in raw format.
+          $ref: '#/components/schemas/TonAddr'
+      required:
+        - '@type'
+        - address
+        - utime
+        - data
+        - transaction_id
+        - fee
+        - storage_fee
+        - other_fee
+        - out_msgs
+        - account
     Message:
       description: >-
         A message between accounts. Contains sender, recipient, TON amount transferred, message
@@ -5010,7 +5057,7 @@ components:
           default: blocks.shardBlockProof
         from:
           description: >-
-            The shard block being proven.
+            Starting masterchain block selected by `from_seqno`, or the latest one if omitted.
           $ref: '#/components/schemas/TonBlockIdExt'
         mc_id:
           description: >-

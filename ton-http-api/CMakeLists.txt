@@ -98,6 +98,7 @@ set(TON_HTTP_API_CPP_SOURCE
         src/handlers/blocks/GetMasterchainBlockSignaturesHandler.cpp
         src/handlers/accounts/GetTokenDataHandler.cpp
         src/core/tonlib_worker.cpp
+        src/core/block_lookup.cpp
         src/core/tlb/tokens-tlb.cpp
         src/core/tonlib_worker_utils.cpp
         src/core/tonlib_worker_accounts.cpp
@@ -156,10 +157,12 @@ install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin)
 # Standalone regression tests; build explicitly with --target ton-http-api-cache-test.
 add_executable(ton-http-api-cache-test EXCLUDE_FROM_ALL
         tests/request_cache_test.cpp
+        src/core/block_lookup.cpp
         src/schemas/v2.cpp)
-target_include_directories(ton-http-api-cache-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(ton-http-api-cache-test PRIVATE
+        src ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/../external/ton)
 target_link_libraries(ton-http-api-cache-test PRIVATE
-        userver::core userver::chaotic ${PROJECT_NAME}-userver-types)
+        userver::core userver::chaotic ${PROJECT_NAME}-userver-types tl_tonlib_api tdutils)
 add_dependencies(ton-http-api-cache-test ${PROJECT_NAME}-chgen)
 
 # Deterministic DNS protocol tests; no live lite server or userver testsuite needed.

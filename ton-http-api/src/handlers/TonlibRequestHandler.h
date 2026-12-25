@@ -22,9 +22,11 @@ public:
   using Cache = typename RequestCache<Request, SerializedResultPtr>::Cache;
 
   explicit TonlibRequestHandler(
-    const userver::components::ComponentConfig& config, const userver::components::ComponentContext& context
+    const userver::components::ComponentConfig& config,
+    const userver::components::ComponentContext& context,
+    const TonlibRequestHandler* alias_of = nullptr
   ) :
-      TonlibHandlerBase(config, context), cache_(config, context) {
+      TonlibHandlerBase(config, context), cache_(config, context, alias_of ? &alias_of->cache_ : nullptr) {
   }
 
   virtual Request ParseTonlibGetRequest(const HttpRequest& request, RequestContext& context) const = 0;

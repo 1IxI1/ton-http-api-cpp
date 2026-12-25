@@ -1,6 +1,7 @@
 #include <chrono>
 #include <future>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -8,10 +9,13 @@
 #include <userver/components/component_base.hpp>
 #include <userver/components/minimal_component_list.hpp>
 #include <userver/components/run.hpp>
+#include <userver/engine/deadline.hpp>
+#include <userver/engine/single_consumer_event.hpp>
 #include <userver/engine/sleep.hpp>
 #include <userver/formats/json.hpp>
 #include <userver/yaml_config/merge_schemas.hpp>
 
+#include "core/block_lookup.h"
 #include "handlers/RequestCache.h"
 #include "handlers/SerializedResult.h"
 #include "schemas/v2.hpp"
@@ -227,6 +231,162 @@ void CheckResponseCompatibility() {
   CheckResponseBody(result);
 }
 
+void CheckExtendedBlockPage() {
+  const auto input = json::FromString(R"({
+    "@type":"blocks.transactionsExt",
+    "id":{"@type":"ton.blockIdExt","workchain":0,"shard":"-9223372036854775808","seqno":123,
+          "root_hash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+          "file_hash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
+    "req_count":40,"incomplete":false,
+    "transactions":[{
+      "@type":"raw.transactionExt",
+      "address":{"@type":"accountAddress",
+                 "account_address":"0:0000000000000000000000000000000000000000000000000000000000000000"},
+      "utime":1700000000,"data":"te6ccgEBAQEAAgAAAA==",
+      "transaction_id":{"@type":"internal.transactionId","lt":"123",
+                        "hash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
+      "fee":"3","storage_fee":"1","other_fee":"2","out_msgs":[],
+      "account":"0:0000000000000000000000000000000000000000000000000000000000000000"
+    }]
+  })");
+  auto page = input.As<schemas::BlockTransactionsExt>();
+  Check(json::ValueBuilder{page}.ExtractValue() == input, "extended block transaction JSON changed");
+  CheckResponseBody(page);
+  page.transactions.clear();
+  const auto empty = json::ValueBuilder{page}.ExtractValue().As<schemas::BlockTransactionsExt>();
+  Check(empty.transactions.empty(), "empty extended block page did not round-trip");
+}
+
+void CheckBlockIds() {
+  using ton_http::core::BlockLookup;
+  using namespace ton::tonlib_api;
+  int lookups = 0;
+  const std::string root(32, 'r');
+  const std::string file(32, 'f');
+  const BlockLookup::Lookup lookup = [&](auto wc, auto shard, auto seqno, auto) -> td::Result<BlockLookup::Id> {
+    ++lookups;
+    if (seqno == 404) {
+      return td::Status::Error("block unavailable");
+    }
+    return make_object<ton_blockIdExt>(wc, shard, seqno == 42 ? 41 : seqno, root, file);
+  };
+  BlockLookup blocks{lookup};
+  // A header and three pages (40 + 40 + 20) should need just one lookup across all four reads.
+  for (int i = 0; i < 4; ++i) {
+    auto id = blocks.resolve(0, 1, 10, "", "", nullptr);
+    Check(id.is_ok() && id.ok()->root_hash_ == root && id.ok()->file_hash_ == file, "wrong resolved hashes");
+    id.ok()->root_hash_.clear();
+  }
+  Check(lookups == 1, "header and pages repeated the block lookup");
+  auto explicit_id = blocks.resolve(0, 1, 10, file, root, nullptr);
+  Check(explicit_id.is_ok() && explicit_id.ok()->root_hash_ == file, "cached hashes overrode explicit hashes");
+  auto cached_id = blocks.resolve(0, 1, 10, file, "", nullptr);
+  Check(cached_id.is_ok() && cached_id.ok()->root_hash_ == root && lookups == 1, "explicit hashes polluted cache");
+  Check(blocks.resolve(0, 1, 11, "", "", nullptr).is_ok(), "next block lookup failed");
+  Check(blocks.resolve(0, 2, 10, "", "", nullptr).is_ok(), "other shard lookup failed");
+  Check(blocks.resolve(-1, 1, 10, "", "", nullptr).is_ok(), "other workchain lookup failed");
+  BlockLookup other_network{lookup};
+  Check(other_network.resolve(0, 1, 10, "", "", nullptr).is_ok() && lookups == 5, "distinct block keys collided");
+  for (int i = 0; i < 2; ++i) {
+    Check(blocks.resolve(0, 1, 404, "", "", nullptr).is_error(), "lookup error was lost");
+    Check(blocks.resolve(0, 1, 42, "", "", nullptr).is_ok(), "non-exact lookup failed");
+  }
+  Check(lookups == 9, "error or non-exact block ID was cached");
+}
+
+void CheckProofLookups() {
+  using ton_http::core::BlockLookup;
+  using namespace userver::engine;
+  SingleConsumerEvent target_started;
+  SingleConsumerEvent from_started;
+  auto parent = std::make_shared<multiclient::Session>(std::vector<std::size_t>{7});
+  const auto start = parent->start_time();
+  const auto all = std::numeric_limits<std::int64_t>::min();
+  BlockLookup blocks{[&](auto wc, auto shard, auto seqno, multiclient::SessionPtr session) {
+    Check(session != parent && session->active_workers().at(0) == 7, "proof lookup did not copy the initial session");
+    if (wc == -1) {
+      Check(shard == all && seqno == 21, "wrong proof start block");
+      session->set_active_workers({8});
+      from_started.Send();
+      Check(target_started.WaitForEventUntil(Deadline::FromDuration(2s)), "target lookup was serialized");
+    } else {
+      Check(wc == 0 && shard == 1 && seqno == 10, "wrong target block");
+      target_started.Send();
+      Check(from_started.WaitForEventUntil(Deadline::FromDuration(2s)), "start block lookup was serialized");
+      Check(session->active_workers().at(0) == 7, "archival retry changed the other lookup");
+    }
+    return ton::tonlib_api::make_object<ton::tonlib_api::ton_blockIdExt>(wc, shard, seqno, "", "");
+  }};
+  const auto ids = blocks.proofBlocks(0, 1, 10, 21, parent);
+  Check(ids.is_ok() && ids.ok().target && ids.ok().from, "proof missing a block");
+  Check(ids.ok().target->seqno_ == 10 && ids.ok().from->seqno_ == 21, "proof blocks were swapped");
+  const auto proof = ids.ok().makeRequest();
+  Check(proof->mode_ == 1 && proof->from_ && proof->from_->seqno_ == 21, "wrong proof request");
+  const auto retry = ids.ok().makeRequest();
+  Check(retry->from_ && retry->from_->seqno_ == 21, "proof request was not replayable");
+  Check(parent->active_workers().at(0) == 8 && parent->start_time() == start, "proof lost archival session");
+
+  int calls = 0;
+  BlockLookup latest{[&](auto wc, auto shard, auto seqno, auto) {
+    ++calls;
+    return ton::tonlib_api::make_object<ton::tonlib_api::ton_blockIdExt>(wc, shard, seqno, "", "");
+  }};
+  const auto latest_ids = latest.proofBlocks(0, 1, 10, std::nullopt, parent);
+  Check(latest_ids.is_ok() && calls == 1, "latest proof issued a second lookup");
+  const auto latest_request = latest_ids.ok().makeRequest();
+  Check(latest_request->mode_ == 0 && !latest_request->from_, "latest proof pinned a start block");
+}
+
+void CheckProofCache(
+  const userver::components::ComponentConfig& config, const userver::components::ComponentContext& context
+) {
+  using namespace ton_http::handlers;
+  RequestCache<schemas::ShardBlockProofRequest, SerializedResultPtr> cache{config, context};
+  schemas::ShardBlockProofRequest request{};
+  request.seqno = 10;
+  int tip = 20;
+  int proofs = 0;
+  const auto read = [&] {
+    auto key = cache.PrepareKey(request);
+    auto response = cache.Get(key);
+    if (!response) {
+      ++proofs;
+      schemas::ShardBlockProof proof{};
+      proof.from.seqno = request.from_seqno.value_or(tip);
+      response = std::make_shared<const SerializedResult>(proof);
+      cache.Put(key, *response);
+    }
+    return json::FromString((*response)->MakeSuccessBody("test"))["result"]["from"]["seqno"].As<int>();
+  };
+  Check(read() == 20, "wrong initial proof");
+  ++tip;
+  Check(read() == 21 && proofs == 2, "proof from the latest block was cached");
+  request.from_seqno = 20;
+  Check(read() == 20 && read() == 20 && proofs == 3, "explicit proof was not cached");
+  request.from_seqno = 0;
+  Check(read() == 0 && read() == 0 && proofs == 4, "explicit zero treated as omitted from_seqno");
+}
+
+void CheckShardAliases(
+  const userver::components::ComponentConfig& config, const userver::components::ComponentContext& context
+) {
+  using Cache = ton_http::handlers::RequestCache<schemas::ShardsRequest, int>;
+  Cache get_shards{config, context};
+  Cache shards{config, context, &get_shards};
+  int misses = 0;
+  const auto read = [&](const Cache& cache, int seqno) {
+    const auto key = cache.PrepareKey(schemas::ShardsRequest{seqno});
+    if (auto hit = cache.Get(key)) {
+      return *hit;
+    }
+    ++misses;  // Each miss requires a lookup and a shard list request.
+    cache.Put(key, seqno);
+    return seqno;
+  };
+  Check(read(get_shards, 10) == 10 && read(shards, 10) == 10 && misses == 1, "alias missed the shared cache");
+  Check(read(shards, 11) == 11 && read(get_shards, 11) == 11 && misses == 2, "shard cache ignored seqno or alias");
+}
+
 struct CountedResponse {
   explicit CountedResponse(std::string data) : value(std::move(data)) {
   }
@@ -350,6 +510,13 @@ properties:
   ) :
       ComponentBase(config, context) {
     CheckSerializedCache(config, context);
+    if (config["cache_enabled"].As<bool>()) {
+      CheckExtendedBlockPage();
+      CheckBlockIds();
+      CheckProofLookups();
+      CheckProofCache(config, context);
+      CheckShardAliases(config, context);
+    }
     TestCache cache{config, context};
     auto& serializations = CountedRequest::serializations;
     serializations = 0;
